@@ -20,12 +20,15 @@ class MotionError(RuntimeError):
 def vector(values, count, label):
     result = np.asarray(values, dtype=float)
     if result.shape != (count,) or not np.all(np.isfinite(result)):
-        raise ValueError(f"{label} needs {count} finite values")
+        raise ValueError(f"{label}: 需要 {count} 个有限值 / Expected {count} finite values")
     return result.copy()
 
 
 def extrema(poly, derivative=0):
-    """Analytic per-axis extrema for one polynomial segment, including endpoints."""
+    """Analytic per-axis extrema for one polynomial segment, including endpoints.
+
+    计算单段多项式每个轴的解析极值，包括首尾点。
+    """
     values = poly.derivative(derivative).c[:, 0, :]
     span = float(poly.x[-1] - poly.x[0])
     bounds = []
@@ -39,7 +42,10 @@ def extrema(poly, derivative=0):
 
 
 class Plan:
-    """Piecewise quintics; validates derivatives and curved-path collision samples."""
+    """Piecewise quintics; validates derivatives and curved-path collision samples.
+
+    分段五次多项式，验证导数和曲线上的碰撞采样点。
+    """
 
     def __init__(self, model, start_q, start_v, points, canceled=lambda: False):
         self.parts = []
@@ -48,12 +54,12 @@ class Plan:
         a = np.zeros(model.count)
         for point in points:
             if canceled():
-                raise MotionError("planning canceled by a stop or another control request")
+                raise MotionError("规划被停止或其他控制请求取消。 / Planning canceled by a stop or another control request.")
             end = float(point["time_from_start"])
             if not math.isfinite(end) or end <= self.duration:
-                raise ValueError("trajectory times must be positive and strictly increasing")
+                raise ValueError("轨迹时间必须为正且严格递增。 / Trajectory times must be positive and strictly increasing.")
             if end > 300.:
-                raise ValueError("one goal is limited to 300 seconds")
+                raise ValueError("单个目标限时 300 秒。 / One goal is limited to 300 seconds.")
             target = vector(point["positions"], model.count, "positions")
             target_v = vector(point.get("velocities", np.zeros(model.count)), model.count, "velocities")
             target_a = vector(point.get("accelerations", np.zeros(model.count)), model.count, "accelerations")
@@ -64,34 +70,34 @@ class Plan:
             ))
             low, high = extrema(poly)
             if np.any(low < model.lower - 1e-8) or np.any(high > model.upper + 1e-8):
-                raise MotionError("interpolated trajectory exceeds joint limits")
+                raise MotionError("插值轨迹超出关节限位。 / Interpolated trajectory exceeds joint limits.")
             vl, vh = extrema(poly, 1)
             al, ah = extrema(poly, 2)
             peak_v = np.maximum(abs(vl), abs(vh))
             peak_a = np.maximum(abs(al), abs(ah))
             if np.any(peak_v > model.velocity + 1e-6):
-                raise MotionError("trajectory exceeds joint velocity limits; increase duration")
+                raise MotionError("轨迹超出关节速度限制，请延长时长。 / Trajectory exceeds joint velocity limits. Increase duration.")
             if np.any(peak_a > model.acceleration + 1e-6):
-                raise MotionError("trajectory exceeds joint acceleration limits; increase duration")
+                raise MotionError("轨迹超出关节加速度限制，请延长时长。 / Trajectory exceeds joint acceleration limits. Increase duration.")
             steps = max(1, int(np.ceil(span / .05)), int(np.ceil(max(peak_v) * span / .0125)))
             if steps > 12000:
-                raise MotionError("trajectory segment needs too many collision samples")
+                raise MotionError("轨迹段需要过多的碰撞采样点。 / Trajectory segment needs too many collision samples.")
             previous = q.copy()
             for sample in np.linspace(0., span, steps + 1):
                 if canceled():
-                    raise MotionError("planning canceled by a stop or another control request")
+                    raise MotionError("规划被停止或其他控制请求取消。 / Planning canceled by a stop or another control request.")
                 current = poly(sample)
                 hit = model.collision(previous, current)
                 if hit is not None:
-                    raise MotionError(f"trajectory collision: {hit['pair']}")
+                    raise MotionError(f"轨迹碰撞 / Trajectory collision: {hit['pair']}")
                 previous = current
             self.parts.append((self.duration, end, poly))
             self.duration = end
             q, v, a = target, target_v, target_a
         if not self.parts:
-            raise ValueError("trajectory must contain at least one point")
+            raise ValueError("轨迹必须至少包含一个点。 / Trajectory must contain at least one point.")
         if max(abs(v)) > 1e-8 or max(abs(a)) > 1e-8:
-            raise ValueError("final velocity and acceleration must be zero")
+            raise ValueError("末端时刻的速度和加速度必须为零。 / Final velocity and acceleration must be zero.")
         self.target = q.copy()
 
     def sample(self, elapsed):
@@ -100,11 +106,14 @@ class Plan:
             if elapsed <= end:
                 t = elapsed - start
                 return poly(t), poly(t, 1), poly(t, 2)
-        raise AssertionError("trajectory time outside plan")
+        raise AssertionError("轨迹时间超出计划范围。 / Trajectory time outside the plan.")
 
 
 class Engine:
-    """One command owner. Motion is never sent by subscriber or action threads."""
+    """One command owner. Motion is never sent by subscriber or action threads.
+
+    仅由控制线程发送运动指令；订阅线程和动作线程均不发指令。
+    """
 
     def __init__(self, model, backend, sample_period=.02, enabled=False):
         self.model, self.backend = model, backend
@@ -130,7 +139,7 @@ class Engine:
         hit = self.model.collision(q, q)
         if hit is not None:
             self.backend.brake()
-            raise MotionError(f"initial configuration intersects collision geometry: {hit['pair']}")
+            raise MotionError(f"初始姿态与碰撞几何相交 / Initial configuration intersects collision geometry: {hit['pair']}")
 
     @property
     def status(self):
@@ -163,10 +172,10 @@ class Engine:
     def _ordered(self, names, points):
         names = tuple(names)
         if len(names) != self.model.count or len(set(names)) != len(names) or set(names) != set(self.model.names):
-            raise ValueError("joint names must contain every selected motor joint exactly once")
+            raise ValueError("关节名必须逐一包含所选电机关节，且不能重复。 / joint names must contain every selected motor joint exactly once")
         order = [names.index(name) for name in self.model.names]
         if not points or len(points) > 2000:
-            raise ValueError("expected 1 to 2000 trajectory points")
+            raise ValueError("轨迹点数量必须在 1 到 2000 之间。 / Expected 1 to 2000 trajectory points.")
         result = []
         for point in points:
             row = dict(point)
@@ -174,20 +183,20 @@ class Engine:
                 if key in row:
                     row[key] = vector(row[key], self.model.count, key)[order]
             result.append(row)
-        # ROS trajectories may include an explicit current-state point at time 0.
+        # ROS trajectories may include an explicit current-state point at time 0. / ROS 轨迹可以包含显式指定的零时刻当前状态点。
         if float(result[0]["time_from_start"]) == 0.:
             current = self.state()[0]
             if max(abs(result[0]["positions"] - current)) > .02:
-                raise ValueError("time-zero point must match current feedback")
+                raise ValueError("零时刻轨迹点必须与当前反馈一致。 / Time-zero point must match current feedback.")
             result = result[1:]
         return result
 
     def submit_trajectory(self, names, points):
         with self._lock:
             if not self._enabled:
-                raise MotionError("control is disabled; call /t701_ht/set_enabled first")
+                raise MotionError("控制未使能，请先调用 /t701_ht/set_enabled。 / Control is disabled. Call /t701_ht/set_enabled first.")
             if self._active is not None or self._planning:
-                raise MotionError("another trajectory is active; cancel or wait for it")
+                raise MotionError("有另一条轨迹正在执行，请取消或等待完成。 / Another trajectory is active. Cancel it or wait for completion.")
             q, v, _ = self.state()
             self.model.validate(q)
             ordered = self._ordered(names, points)
@@ -196,6 +205,7 @@ class Engine:
         try:
             # Geometry preprocessing may take seconds. The command owner remains
             # free to hold/brake, and stop invalidates this pending plan immediately.
+            # 几何预处理可能耗时数秒。控制线程仍可保持或刹车；停止会立即使待完成的规划失效。
             plan = Plan(self.model, q, v, ordered, canceled=lambda: self._epoch != epoch)
         except BaseException:
             with self._lock:
@@ -204,11 +214,11 @@ class Engine:
             raise
         with self._lock:
             if self._epoch != epoch or not self._enabled:
-                raise MotionError("control changed while planning; goal not sent")
+                raise MotionError("规划期间控制状态已变化，未发送目标。 / Control changed while planning. Goal not sent.")
             self._planning = False
             actual = self.state()[0]
             if max(abs(actual - q)) > .02:
-                raise MotionError("arm moved while planning; resubmit from current feedback")
+                raise MotionError("规划期间机械臂已移动，请根据当前反馈重新提交。 / Arm moved while planning. Resubmit from current feedback.")
             self._next_id += 1
             self._active = dict(id=self._next_id, plan=plan, start=time.monotonic())
             self._mode = "trajectory"
@@ -221,23 +231,26 @@ class Engine:
     def submit_target(self, names, positions, duration=3.):
         duration = float(duration)
         if not math.isfinite(duration) or duration <= 0.:
-            raise ValueError("duration must be positive")
+            raise ValueError("时长必须为正数。 / Duration must be positive.")
         return self.submit_trajectory(names, [dict(time_from_start=duration, positions=positions)])
 
     def submit_pose(self, side, transform):
-        """Cartesian targets use the unchanged Python SDK 2.0 OSQP solver."""
+        """Cartesian targets use the unchanged Python SDK 2.0 OSQP solver.
+
+        笛卡尔目标沿用 Python SDK 2.0 的 OSQP 求解器。
+        """
         with self._lock:
             if not self._enabled or self._active is not None or self._planning:
-                raise MotionError("enable control and finish the active motion first")
+                raise MotionError("请先使能控制并完成正在执行的运动。 / Enable control and finish the active motion first.")
             if side not in self.model.sides:
-                raise ValueError("target side is not selected")
+                raise ValueError("目标侧未被选中。 / Target side is not selected.")
             target = np.asarray(transform, dtype=float)
             if target.shape != (4, 4) or not np.all(np.isfinite(target)):
-                raise ValueError("expected a finite 4x4 pose in base_link")
+                raise ValueError("需要 base_link 坐标系下的有限 4×4 位姿矩阵。 / Expected a finite 4x4 pose in base_link.")
             if (not np.allclose(target[3], [0., 0., 0., 1.]) or
                     not np.allclose(target[:3, :3].T @ target[:3, :3], np.eye(3), atol=1e-5) or
                     not np.isclose(np.linalg.det(target[:3, :3]), 1., atol=1e-5)):
-                raise ValueError("invalid rigid transform")
+                raise ValueError("无效的刚体变换。 / Invalid rigid transform.")
             from .qp_adapter import ArmQPAdapter
             from .qp_ik import PinocchioOSQPIK
             q, _, _ = self.state()
@@ -289,13 +302,13 @@ class Engine:
         if hit is not None:
             solver.reset()
             self._collision_blocked = True
-            self._finish(False, f"QP IK collision: {hit['pair']}")
+            self._finish(False, f"QP 逆解碰撞 / QP IK collision: {hit['pair']}")
             self._mode = "collision_hold"
             self._hold = actual.copy()
             self.backend.command(actual, np.zeros(self.model.count))
             return
         if max(abs(command - actual)) > .35:
-            raise MotionError("QP IK tracking error exceeds 0.35 rad")
+            raise MotionError("QP 逆解跟踪误差超过 0.35 rad。 / QP IK tracking error exceeds 0.35 rad.")
         self.backend.command(command, velocity)
         active["command"] = command
         measured = self.model.forward(actual)[side]
@@ -312,8 +325,8 @@ class Engine:
             self._mode = "idle"
         elif now - active["start"] > 20.:
             self._hold = actual.copy()
-            self._finish(False, "QP IK did not converge within 20 seconds")
-            self._last_error = "QP IK target was not reached"
+            self._finish(False, "QP 逆解在 20 秒内未收敛。 / QP IK did not converge within 20 seconds.")
+            self._last_error = "未到达 QP 逆解目标。 / QP IK target was not reached."
             self._mode = "ik_hold"
 
     def _start_home(self):
@@ -331,18 +344,20 @@ class Engine:
     def home(self):
         with self._lock:
             if not self._enabled or self._mode == "fault":
-                raise MotionError("enable healthy control before requesting home")
+                raise MotionError("确认驱动正常并使能后再请求回零。 / Enable healthy control before requesting home.")
             # The prior QP/trajectory endpoint can differ from measured arrival.
             # Keep the measured start while the return path is planned, rather
             # than letting an idle tick continue toward that old endpoint.
+            # 上一条 QP 或轨迹终点可能不同于实测位置。规划回零期间保持实测起点，
+            # 避免空闲控制周期继续追踪上一终点。
             q, _, _ = self.state()
             self.model.validate(q)
             if not self._enabled:
-                raise MotionError("control stopped before home planning")
+                raise MotionError("回零规划开始前控制已停止。 / Control stopped before home planning.")
             self._hold = q.copy()
             self._epoch += 1
             self._planning = False
-            self._finish(False, "replaced by home request", canceled=True)
+            self._finish(False, "已由回零请求替代。 / Replaced by a return-to-zero request.", canceled=True)
         try:
             return self._start_home()
         except Exception as exc:
@@ -354,7 +369,7 @@ class Engine:
         with self._lock:
             if self._active is None or self._active["id"] != token:
                 return False
-            self._finish(False, "canceled; returning home" if return_home else "canceled", canceled=True)
+            self._finish(False, "已取消，正在回零。 / Canceled. Returning to zero." if return_home else "已取消。 / Canceled.", canceled=True)
         if return_home:
             try:
                 self.home()
@@ -380,7 +395,7 @@ class Engine:
         with self._lock:
             self._epoch += 1
             self._planning = False
-            self._finish(False, "emergency damping brake", canceled=True)
+            self._finish(False, "紧急阻尼刹车 / Emergency damping brake", canceled=True)
             self._enabled = False
             self._mode = "braked"
             self._hold = None
@@ -393,12 +408,12 @@ class Engine:
                 self.stop()
                 return
             if self._active is not None or self._planning:
-                raise MotionError("cannot change enable state during an active trajectory")
+                raise MotionError("轨迹执行期间无法切换使能状态。 / Cannot change the enable state during an active trajectory.")
             q, _, _ = self.state()
             self.model.validate(q)
             hit = self.model.collision(q, q)
             if hit is not None:
-                raise MotionError(f"current configuration collision: {hit['pair']}")
+                raise MotionError(f"当前姿态碰撞 / Current configuration collision: {hit['pair']}")
             self._enabled = True
             self._mode = "idle"
             self._last_error = ""
@@ -410,10 +425,10 @@ class Engine:
     def gripper(self, side, value):
         with self._lock:
             if not self._enabled:
-                raise MotionError("control is disabled")
+                raise MotionError("控制未使能。 / Control is disabled.")
             if self._mode in ("homing", "gripper_homing"):
-                raise MotionError("gripper goals are disabled during return home")
-            self.state()  # do not send on invalid/stale feedback
+                raise MotionError("回零期间不接收夹爪目标。 / Gripper goals are disabled during return to zero.")
+            self.state()  # do not send on invalid/stale feedback / 反馈无效或过期时不发送指令。
             self.backend.gripper(side, value)
 
     def tick(self, now=None):
@@ -425,13 +440,13 @@ class Engine:
                 if not self._enabled:
                     return
                 if self._last_tick is not None and now - self._last_tick > .5:
-                    raise MotionError("controller cycle stalled for over 0.5 seconds")
+                    raise MotionError("控制循环停滞超过 0.5 秒。 / Controller cycle stalled for over 0.5 seconds.")
                 self._last_tick = now
                 if self._active is None:
                     target = q.copy() if self._hold is None else self._hold
                     hit = self.model.collision(q, target)
                     if hit is not None:
-                        raise MotionError(f"hold path collision: {hit['pair']}")
+                        raise MotionError(f"保持路径碰撞 / Hold path collision: {hit['pair']}")
                     self.backend.command(target, np.zeros(self.model.count))
                     self._hold = target.copy()
                     return
@@ -440,7 +455,7 @@ class Engine:
                     target = active["target"]
                     hit = self.model.collision(q, target)
                     if hit is not None:
-                        raise MotionError(f"home hold collision: {hit['pair']}")
+                        raise MotionError(f"回零保持时检测到碰撞 / Home hold collision: {hit['pair']}")
                     self.backend.command(target, np.zeros(self.model.count))
                     if getattr(self.backend, "grippers_settled", lambda: True)():
                         self._finish(True)
@@ -449,7 +464,7 @@ class Engine:
                         self._mode = "braked"
                         self._stopped = True
                     elif now > active["deadline"]:
-                        raise MotionError("gripper home did not settle within 6 seconds")
+                        raise MotionError("夹爪回零后未在 6 秒内稳定。 / Gripper home did not settle within 6 seconds.")
                     return
                 if active.get("kind") == "qp_ik":
                     self._tick_ik(active, q, now)
@@ -463,19 +478,19 @@ class Engine:
                     hit = self.model.collision(desired, future)
                 if hit is not None:
                     self._collision_blocked = True
-                    self._finish(False, f"motion blocked by collision: {hit['pair']}")
-                    self._last_error = f"collision: {hit['pair']}"
+                    self._finish(False, f"碰撞阻止运动 / Motion blocked by collision: {hit['pair']}")
+                    self._last_error = f"碰撞 / Collision: {hit['pair']}"
                     self._mode = "collision_hold"
                     self._hold = q.copy()
                     self.backend.command(q, np.zeros(self.model.count))
                     return
                 error = max(abs(desired - q))
                 if error > .8:
-                    raise MotionError(f"tracking error {error:.3f} rad exceeds 0.8 rad")
+                    raise MotionError(f"跟踪误差超出 0.8 rad / Tracking error exceeds 0.8 rad: {error:.3f} rad")
                 if error > .35:
                     self._tracking_since = self._tracking_since or now
                     if now - self._tracking_since > .5:
-                        raise MotionError(f"persistent tracking error {error:.3f} rad")
+                        raise MotionError(f"持续跟踪误差 / Persistent tracking error: {error:.3f} rad")
                 else:
                     self._tracking_since = None
                 self.backend.command(desired, velocity)
@@ -491,12 +506,15 @@ class Engine:
                             self._finish(True)
                             self._mode = "idle"
                     elif elapsed > plan.duration + 10.:
-                        raise MotionError("trajectory did not settle within 10 seconds")
+                        raise MotionError("轨迹末端未在 10 秒内稳定。 / Trajectory did not settle within 10 seconds.")
             except Exception as exc:
                 self._emergency(str(exc))
 
     def shutdown(self, return_home=True):
-        """Orderly SIGINT/SIGTERM returns home; fault/explicit stop never auto-restarts."""
+        """Orderly SIGINT/SIGTERM returns home; fault/explicit stop never auto-restarts.
+
+        有序处理 SIGINT/SIGTERM 时回零；故障或显式停止后不自动重启。
+        """
         try:
             with self._lock:
                 should_home = return_home and self._enabled and not self._stopped and self._mode != "fault"

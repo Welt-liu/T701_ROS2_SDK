@@ -1,4 +1,7 @@
-"""Default to a simulated dual arm; no motor SDK is imported in simulation."""
+"""Default to a simulated dual arm; no motor SDK is imported in simulation.
+
+默认启动双臂仿真，仿真模式不导入电机 SDK。
+"""
 
 from pathlib import Path
 
@@ -35,11 +38,11 @@ def _nodes(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('simulate', default_value='true',
-                              description='true: virtual backend; false: physical CAN motors'),
+                              description='true：仿真后端，false：CAN 电机 / true: simulated backend, false: physical CAN motors'),
         DeclareLaunchArgument('arms', default_value='dual',
                               choices=['left', 'right', 'dual']),
         DeclareLaunchArgument('enable_on_start', default_value='false',
-                              description='Hardware only: explicitly enable motion at startup'),
+                              description='仅真机：在启动时显式使能运动 / Hardware only: explicitly enable motion at startup'),
         DeclareLaunchArgument('state_rate', default_value='50.0'),
         DeclareLaunchArgument('rviz', default_value='false'),
         OpaqueFunction(function=_nodes),

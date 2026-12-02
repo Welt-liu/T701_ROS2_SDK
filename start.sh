@@ -12,12 +12,12 @@ if [[ "${1:-}" == sim || "${1:-}" == real ]]; then
   real_domain="${T701_HT_REAL_DOMAIN_ID:-21}"
   for domain in "$sim_domain" "$real_domain"; do
     if [[ ! "$domain" =~ ^[0-9]{1,3}$ ]] || (( 10#$domain > 232 )); then
-      printf '%s\n' 'T701-HT domain IDs must be integers from 0 to 232.' >&2
+      printf '%s\n' 'T701-HT 域 ID 必须是 0 到 232 之间的整数。 / T701-HT domain IDs must be integers from 0 to 232.' >&2
       exit 2
     fi
   done
   if (( 10#$sim_domain == 10#$real_domain )); then
-    printf '%s\n' 'Simulation and hardware must use different domain IDs.' >&2
+    printf '%s\n' '仿真和真机必须使用不同的域 ID。 / Simulation and hardware must use different domain IDs.' >&2
     exit 2
   fi
   if [[ "$mode" == sim ]]; then
@@ -27,12 +27,12 @@ if [[ "${1:-}" == sim || "${1:-}" == real ]]; then
     export ROS_DOMAIN_ID="$real_domain"
     simulate=false
   fi
-  printf 'T701-HT: %s | ROS_DOMAIN_ID=%s\n' "$mode" "$ROS_DOMAIN_ID"
+  printf 'T701-HT 运行模式 / Mode: %s | ROS_DOMAIN_ID=%s\n' "$mode" "$ROS_DOMAIN_ID"
   if [[ $# -eq 0 || "$1" == *:=* ]]; then
     for option in "$@"; do
       case "$option" in
         arms:=*|rviz:=*|state_rate:=*|enable_on_start:=*) ;;
-        *) printf 'Unsupported startup option: %s\n' "$option" >&2; exit 2 ;;
+        *) printf '不支持的启动选项 / Unsupported startup option: %s\n' "$option" >&2; exit 2 ;;
       esac
     done
     set -- launch t701_ht_ros2 sdk.launch.py "simulate:=$simulate" rviz:=true "$@"
@@ -40,7 +40,7 @@ if [[ "${1:-}" == sim || "${1:-}" == real ]]; then
     shift
     for option in "$@"; do
       case "$option" in
-        --target|--target=*) printf '%s\n' 'The sim/real entry selects --target automatically.' >&2; exit 2 ;;
+        --target|--target=*) printf '%s\n' 'sim/real 入口会自动选择 --target。 / The sim/real entry selects --target automatically.' >&2; exit 2 ;;
       esac
     done
     set -- run t701_ht_ros2 demo --target "$mode" "$@"
@@ -49,10 +49,10 @@ if [[ "${1:-}" == sim || "${1:-}" == real ]]; then
       topic|service|action|node|param|interface) ;;
       run)
         if [[ "${2:-}" != rviz2 || "${3:-}" != rviz2 ]]; then
-          printf '%s\n' 'Use: start.sh sim|real demo [options], or run rviz2 rviz2.' >&2
+          printf '%s\n' '用法 / Usage: start.sh sim|real demo [options] | start.sh sim|real run rviz2 rviz2' >&2
           exit 2
         fi ;;
-      *) printf '%s\n' 'Use: start.sh sim|real [arms:=...] or sim|real demo [options].' >&2; exit 2 ;;
+      *) printf '%s\n' '用法 / Usage: start.sh sim|real [arms:=...] | start.sh sim|real demo [options]' >&2; exit 2 ;;
     esac
   fi
 fi
@@ -60,11 +60,12 @@ unset PYTHONPATH PYTHONHOME LD_PRELOAD AMENT_PREFIX_PATH COLCON_PREFIX_PATH CMAK
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 source /opt/ros/humble/setup.bash
 if [[ ! -f install/setup.bash ]]; then
-  printf '%s\n' 'Run ./build.sh before starting.' >&2
+  printf '%s\n' '请先运行 ./build.sh。 / Run ./build.sh before starting.' >&2
   exit 1
 fi
 source install/setup.bash
 # The built entry points use this workspace's Python 3.10 environment.
+# 构建后的入口使用当前工作空间的 Python 3.10 环境。
 export PATH="$PWD/.venv/bin:$PATH"
 export ROS_LOG_DIR="${ROS_LOG_DIR:-$PWD/log/runtime}"
 mkdir -p -- "$ROS_LOG_DIR"
