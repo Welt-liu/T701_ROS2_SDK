@@ -13,7 +13,7 @@ import yaml
 def _vector(value, count, label):
     result = np.asarray(value, dtype=float)
     if result.shape != (count,) or not np.all(np.isfinite(result)):
-        raise ValueError(f"{label}: expected {count} finite values")
+        raise ValueError(f"{label}: 需要 {count} 个有限值 / Expected {count} finite values")
     return result.copy()
 
 
@@ -36,10 +36,10 @@ class SelfCollisionGuard:
         from urllib.parse import unquote
 
         if not isinstance(config_paths, dict) or not config_paths:
-            raise ValueError("碰撞检查必须提供非空的侧别与 YAML 路径映射")
+            raise ValueError("碰撞检查需要非空的侧别与 YAML 路径映射。 / Collision checking requires a nonempty map of arm sides to YAML paths.")
         self.margin = float(margin)
         if not np.isfinite(self.margin) or self.margin < 0.:
-            raise ValueError("碰撞预留距离必须为有限非负数")
+            raise ValueError("碰撞预留距离必须为有限非负数。 / Collision clearance must be finite and nonnegative.")
         self.config_paths = {side: str(Path(path).resolve(strict=True))
                              for side, path in config_paths.items()}
         self.sides = tuple(self.config_paths)
@@ -50,12 +50,12 @@ class SelfCollisionGuard:
             self.configs[side] = config
             urdf_paths.add((Path(path).parent / config["urdf"]["file_path"]).resolve(strict=True))
         if len(urdf_paths) != 1:
-            raise ValueError("双臂碰撞检查必须使用同一个完整 URDF 模型")
+            raise ValueError("双臂碰撞检查必须使用同一个完整 URDF 模型。 / Dual-arm collision checking requires a shared full URDF model.")
         self.urdf_path = str(next(iter(urdf_paths)))
         tree = ET.parse(self.urdf_path)
         xml_root = tree.getroot()
         urdf_dir = Path(self.urdf_path).parent
-        # URDF 导出的相对 STL 路径独立于运行目录解析，不切换进程 cwd。
+        # URDF 导出的相对 STL 路径独立于运行目录解析，不切换进程 cwd。 / Resolve exported relative STL paths without changing the process directory.
         for mesh in xml_root.findall(".//mesh"):
             source = mesh.get("filename", "")
             if source.startswith("file://"):
@@ -68,14 +68,14 @@ class SelfCollisionGuard:
                                if base.name == package]
                 candidate = next((item for item in candidates if item.is_file()), None)
                 if candidate is None:
-                    raise FileNotFoundError(f"碰撞网格未找到: {source}")
+                    raise FileNotFoundError(f"未找到碰撞网格 / Collision mesh not found: {source}")
             elif "://" in source:
-                raise ValueError(f"碰撞网格不支持网络路径: {source}")
+                raise ValueError(f"碰撞网格不支持网络路径 / Network paths are unsupported for collision meshes: {source}")
             else:
                 candidate = urdf_dir / source
             candidate = candidate.resolve(strict=True)
             if not candidate.is_file():
-                raise FileNotFoundError(f"碰撞网格不是文件: {source}")
+                raise FileNotFoundError(f"碰撞网格路径不是文件 / Collision mesh path is not a file: {source}")
             mesh.set("filename", str(candidate))
         self.model = self.pin.buildModelFromUrdf(self.urdf_path)
         self.data = self.model.createData()
@@ -86,7 +86,7 @@ class SelfCollisionGuard:
                 self.model, stream.name, self.pin.GeometryType.COLLISION,
             )
         if not self.geometry_model.ngeoms:
-            raise ValueError("URDF 未提供碰撞几何，拒绝启用不完整的防碰撞检查")
+            raise ValueError("URDF 未提供碰撞几何，无法启用碰撞检查。 / The URDF has no collision geometry. Collision checking cannot be enabled.")
 
         self.q_indices, self.joint_signs = {}, {}
         controlled, used_indices = {}, set()
@@ -94,15 +94,15 @@ class SelfCollisionGuard:
             names = list(config["kinematics"]["joint_names"])
             signs = np.asarray(config["kinematics"]["joint_signs"], dtype=float)
             if len(names) != 7 or len(set(names)) != 7 or signs.shape != (7,) or not np.all(np.isin(signs, (-1., 1.))):
-                raise ValueError(f"{side} 碰撞模型需要七个不重复关节及七个 ±1 坐标符号")
+                raise ValueError(f"{side}: 碰撞模型需要七个不重复关节及七个 ±1 坐标符号。 / The collision model needs seven distinct joints and seven ±1 coordinate signs.")
             if not all(self.model.existJointName(name) for name in names):
-                raise ValueError(f"{side} 关节名称与碰撞模型不一致")
+                raise ValueError(f"{side}: 关节名称与碰撞模型不一致。 / Joint names do not match the collision model.")
             joints = [self.model.joints[self.model.getJointId(name)] for name in names]
             if any(joint.nq != 1 or joint.nv != 1 for joint in joints):
-                raise ValueError("碰撞检查仅支持当前七轴单自由度机械臂模型")
+                raise ValueError("碰撞检查仅支持七个单自由度关节的机械臂模型。 / Collision checking supports arm models with seven single-DOF joints.")
             indices = np.asarray([joint.idx_q for joint in joints], dtype=int)
             if used_indices.intersection(indices.tolist()):
-                raise ValueError("碰撞模型两侧配置重复控制同一个关节")
+                raise ValueError("碰撞模型两侧配置控制了同一个关节。 / Both arm configurations in the collision model control the same joint.")
             used_indices.update(indices.tolist())
             self.q_indices[side], self.joint_signs[side] = indices, signs
             controlled.update({name: side for name in names})
@@ -125,7 +125,7 @@ class SelfCollisionGuard:
                 rigid_parent[rigid(child)] = rigid(parent)
         adjacent = {frozenset((rigid(parent), rigid(child)))
                     for _, kind, parent, child in joints if kind != "fixed"}
-        # 标记每个连杆属于已追踪机械臂、静态本体或未追踪的运动分支。
+        # 标记每个连杆属于已追踪机械臂、静态本体或未追踪的运动分支。 / Classify each link as part of a tracked arm, the static body, or an untracked moving branch.
         incoming = {child: (name, kind, parent) for name, kind, parent, child in joints}
         inactive = object()
         ownership = {}
@@ -150,7 +150,7 @@ class SelfCollisionGuard:
         for geometry in self.geometry_model.geometryObjects:
             link = self.model.frames[geometry.parentFrame].name
             if link not in links:
-                raise ValueError(f"碰撞几何没有有效的 URDF 连杆: {geometry.name}")
+                raise ValueError(f"碰撞几何没有有效的 URDF 连杆 / Collision geometry has no valid URDF link: {geometry.name}")
             geometry_links.append(link)
             geometry_owners.append(owner(link))
             geometry.geometry.computeLocalAABB()
@@ -158,7 +158,7 @@ class SelfCollisionGuard:
         required = {link for link in links if owner(link) is not inactive}
         if not required.issubset(represented):
             missing = sorted(required - represented)
-            raise ValueError(f"受检连杆缺少 collision 几何: {missing}")
+            raise ValueError(f"受检连杆缺少碰撞几何 / Checked links lack collision geometry: {missing}")
         self.geometry_model.addAllCollisionPairs()
         self.active_pair_indices = []
         self.pair_links = {}
@@ -174,22 +174,22 @@ class SelfCollisionGuard:
             self.active_pair_indices.append(index)
             self.pair_links[index] = (link_a, link_b)
         if not self.active_pair_indices:
-            raise ValueError("碰撞检查没有有效的非相邻连杆检测对")
+            raise ValueError("没有有效的非相邻连杆检测对。 / No valid non-adjacent link pairs for collision checking.")
         self.geometry_data = self.pin.GeometryData(self.geometry_model)
         for index in self.active_pair_indices:
             request = self.geometry_data.collisionRequests[index]
             if not hasattr(request, "security_margin"):
-                raise RuntimeError("当前碰撞库不支持预留间距，请安装项目要求的 hpp-fcl")
+                raise RuntimeError("当前碰撞库不支持预留间距，请安装项目要求的 hpp-fcl。 / The collision library does not support clearance margins. Install the required hpp-fcl version.")
             request.security_margin = self.margin
             request.enable_contact = False
-        self.scope = ("双臂互撞、各臂自碰撞及碰本体" if len(self.sides) == 2
-                      else "所选臂自碰撞及碰本体；未提供另一臂实时姿态，不检查双臂互撞")
-        print(f"[自碰撞检查] {self.scope}；{len(self.active_pair_indices)} 对网格，"
-              f"预留 {self.margin * 1000.:g} mm", flush=True)
+        self.scope = ("双臂互撞、各臂自碰撞及碰本体 / Inter-arm, self, and body collisions" if len(self.sides) == 2
+                      else "所选臂自碰撞及碰本体。需要另一臂实时姿态才能检查双臂互撞。 / Selected-arm self and body collisions. Inter-arm checking requires the other arm's live pose.")
+        print(f"[自碰撞检查 / Self-collision check] {self.scope} | 网格对 / Mesh pairs: {len(self.active_pair_indices)},"
+              f"预留间距 / Clearance: {self.margin * 1000.:g} mm", flush=True)
 
     def _positions(self, positions):
         if not isinstance(positions, dict) or set(positions) != set(self.sides):
-            raise ValueError("碰撞检查必须同时提供所有受检机械臂的位置")
+            raise ValueError("碰撞检查需要同时提供所有受检机械臂的位置。 / Collision checking requires positions for all checked arms.")
         return {side: _vector(positions[side], 7, f"{side}碰撞检查位置")
                 for side in self.sides}
 
@@ -203,12 +203,13 @@ class SelfCollisionGuard:
         for index in self.active_pair_indices:
             # BVH 查询以 security_margin 判定；只有靠近时才算精确距离，
             # 避免高精度导出网格在每个远离的检测对上求最近点。
+            # Use the BVH security margin first and compute exact distance only for nearby meshes.
             if self.pin.computeCollision(self.geometry_model, self.geometry_data, index):
                 distance = float(self.pin.computeDistance(
                     self.geometry_model, self.geometry_data, index,
                 ).min_distance)
                 if not np.isfinite(distance):
-                    raise RuntimeError("碰撞网格距离计算无效")
+                    raise RuntimeError("碰撞网格距离计算无效。 / Invalid collision mesh distance.")
                 if distance <= self.margin:
                     return {"pair": self.pair_links[index], "distance": distance,
                             "sample": 0.}
@@ -216,20 +217,26 @@ class SelfCollisionGuard:
 
 
     def first_collision(self, positions):
-        """返回第一个碰撞/间距不足的连杆对，安全时返回 None。"""
+        """返回第一个碰撞/间距不足的连杆对，安全时返回 None。
+
+        Return the first colliding link pair or pair below clearance, or None if clear.
+        """
         return self._first_collision(self._positions(positions))
 
     def validate_path(self, start, target, *, max_step=.025):
-        """检查起点、终点和段内采样；同时插值所有受检机械臂。"""
+        """检查起点、终点和段内采样；同时插值所有受检机械臂。
+
+        Check the endpoints and intermediate samples, interpolating all checked arms together.
+        """
         start, target = self._positions(start), self._positions(target)
         max_step = float(max_step)
         if not np.isfinite(max_step) or not 0. < max_step <= .025:
-            raise ValueError("碰撞路径采样步长必须在 0～0.025 rad 之间")
+            raise ValueError("碰撞路径采样步长必须在 0 到 0.025 rad 之间。 / The collision path sampling step must be between 0 and 0.025 rad.")
         displacement = max(float(np.max(abs(target[side] - start[side])))
                            for side in self.sides)
         segments = max(1, int(np.ceil(displacement / max_step)))
         if segments > 256:
-            raise ValueError("单次碰撞检查的关节跨度过大，请分段生成运动指令")
+            raise ValueError("单次碰撞检查的关节跨度过大，请将运动分段。 / Joint travel is too large for one collision check. Split the motion into segments.")
         for sample in range(segments + 1):
             blend = sample / segments
             positions = {side: start[side] + blend * (target[side] - start[side])
@@ -255,7 +262,7 @@ class ArmModel:
         self.sides = tuple(sides)
         if (not self.sides or len(self.sides) != len(set(self.sides))
                 or not set(self.sides) <= {"left", "right"}):
-            raise ValueError("sides must select left, right or both, without duplicates")
+            raise ValueError("sides 必须选择左臂、右臂或双臂，且不能重复。 / sides must select left, right, or both, without duplicates.")
         self.config_paths = {
             side: self.description_dir / "config" / f"T701-HT_{side}.yaml"
             for side in self.sides
@@ -282,7 +289,7 @@ class ArmModel:
         for side in self.sides:
             name = self.configs[side]["urdf"]["end_effector_link"]
             if not self.model.existFrame(name, self.pin.BODY):
-                raise ValueError(f"Unknown end effector frame: {name}")
+                raise ValueError(f"未知末端坐标系 / Unknown end-effector frame: {name}")
             self.end_frames[side] = self.model.getFrameId(name, self.pin.BODY)
         for attribute, field in (("velocity", "velocity_limits"),
                                   ("acceleration", "acceleration_limits"),
@@ -292,7 +299,7 @@ class ArmModel:
                 for side in self.sides
             ])
             if np.any(values <= 0.):
-                raise ValueError(f"{field} must be positive")
+                raise ValueError(f"{field} 必须为正数。 / {field} must be positive.")
             setattr(self, attribute, values)
         self.lower = np.concatenate([
             _vector(self.configs[s]["robot"]["joint_limits"]["lower"], 7, f"{s}.lower")
@@ -303,11 +310,11 @@ class ArmModel:
             for s in self.sides
         ])
         if np.any(self.lower >= self.upper) or np.any(self.lower > 0.) or np.any(self.upper < 0.):
-            raise ValueError("Invalid joint limits or motor zero excluded")
+            raise ValueError("关节限位无效或未包含电机零位。 / Invalid joint limits or motor zero is outside the limits.")
         a, b = self.lower * self.signs, self.upper * self.signs
         if (np.any(np.minimum(a, b) < self.model.lowerPositionLimit[self.q_indices] - 1e-4)
                 or np.any(np.maximum(a, b) > self.model.upperPositionLimit[self.q_indices] + 1e-4)):
-            raise ValueError("YAML motor limits exceed signed URDF joint limits")
+            raise ValueError("YAML 电机限位超出换算符号后的 URDF 关节限位。 / YAML motor limits exceed the signed URDF joint limits.")
         self.model.gravity.linear = np.array([0., 0., -9.81])
 
     def zeros(self):
@@ -321,7 +328,7 @@ class ArmModel:
         q = _vector(q, self.count, "joint positions")
         if np.any(q < self.lower - 1e-9) or np.any(q > self.upper + 1e-9):
             index = int(np.argmax(np.maximum(self.lower - q, q - self.upper)))
-            raise ValueError(f"{self.names[index]} outside configured limits")
+            raise ValueError(f"{self.names[index]} 超出配置限位。 / Joint outside configured limits.")
         return q
 
     def split(self, q):

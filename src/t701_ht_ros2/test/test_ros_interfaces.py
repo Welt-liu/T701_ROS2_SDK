@@ -209,7 +209,7 @@ def test_demo_accepts_only_a_confirmed_matching_backend(monkeypatch, target):
     logger = Mock()
     host = SimpleNamespace(last_diagnostics={'backend': target}, get_logger=lambda: logger)
     DemoNode.require_backend(host, target)
-    logger.info.assert_called_once_with(f'Confirmed {target} driver.')
+    logger.info.assert_called_once_with(f'已确认驱动模式 / Confirmed driver mode: {target}')
 
 
 def test_demo_rejects_unconfirmed_backend_without_sending_a_command(monkeypatch):

@@ -9,14 +9,14 @@ from __future__ import annotations
 import numpy as np
 
 
-# Original SDK 2.0 scripts/Lib/qp_ik.py, included in this independent package.
+# Original SDK 2.0 scripts/Lib/qp_ik.py, included in this independent package. / 在独立包中使用 SDK 2.0 的 scripts/Lib/qp_ik.py 原始源码。
 SDK_QP_SHA256 = "7c7d8d91fb9c79d7f1a71dea5129628d7c8ae22e790e6b31466c6a5a84fd31a9"
 
 
 def _vector(value, count, name):
     result = np.asarray(value, dtype=float)
     if result.shape != (count,) or not np.all(np.isfinite(result)):
-        raise ValueError(f"{name} needs {count} finite values")
+        raise ValueError(f"{name}: 需要 {count} 个有限值 / Expected {count} finite values")
     return result.copy()
 
 
@@ -33,7 +33,7 @@ class ArmQPAdapter:
 
     def __init__(self, model, side):
         if side not in model.sides:
-            raise ValueError("QP side must be selected in the model")
+            raise ValueError("模型必须包含 QP 求解所选的机械臂。 / The QP side must be selected in the model.")
         self.arm_model = model
         self.side = side
         self.index = model.sides.index(side) * 7

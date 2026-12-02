@@ -1,4 +1,7 @@
-"""Visualize the robot with the same collision-checked simulated driver."""
+"""Visualize the robot with the same collision-checked simulated driver.
+
+使用带碰撞检查的同一仿真驱动显示机械臂。
+"""
 
 from pathlib import Path
 
