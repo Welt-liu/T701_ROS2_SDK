@@ -10,6 +10,11 @@ import numpy as np
 import yaml
 
 
+GRIPPER_URDF = "T701-HT-gripper.urdf"
+GRIPPER_DRIVE_JOINTS = {"left": "A_l_gripperA", "right": "A_r_gripperA"}
+GRIPPER_FINGER_LINKS = {f"{side}_gripper{finger}_link" for side in ("l", "r") for finger in ("A", "B")}
+
+
 def _vector(value, count, label):
     result = np.asarray(value, dtype=float)
     if result.shape != (count,) or not np.all(np.isfinite(result)):
@@ -27,7 +32,7 @@ class SelfCollisionGuard:
     URDF 没有的夹指、线缆和外部障碍物不在几何检查范围内。
     """
 
-    def __init__(self, config_paths, margin=.001):
+    def __init__(self, config_paths, margin=.001, *, gripper_model=False):
         import pinocchio as pin
         self.pin = pin
         from pathlib import Path
@@ -51,10 +56,17 @@ class SelfCollisionGuard:
             urdf_paths.add((Path(path).parent / config["urdf"]["file_path"]).resolve(strict=True))
         if len(urdf_paths) != 1:
             raise ValueError("双臂碰撞检查必须使用同一个完整 URDF 模型。 / Dual-arm collision checking requires a shared full URDF model.")
-        self.urdf_path = str(next(iter(urdf_paths)))
+        urdf_path = next(iter(urdf_paths))
+        self.urdf_path = str(urdf_path.with_name(GRIPPER_URDF) if gripper_model else urdf_path)
         tree = ET.parse(self.urdf_path)
         xml_root = tree.getroot()
         urdf_dir = Path(self.urdf_path).parent
+        excluded_links = GRIPPER_FINGER_LINKS if gripper_model else set()
+        # 从碰撞模型移除夹指网格，腕部壳体仍受检。 / Omit finger geometry from collision checks; keep the wrist housing.
+        for link in xml_root.findall("link"):
+            if link.get("name") in excluded_links:
+                for collision in link.findall("collision"):
+                    link.remove(collision)
         # URDF 导出的相对 STL 路径独立于运行目录解析，不切换进程 cwd。 / Resolve exported relative STL paths without changing the process directory.
         for mesh in xml_root.findall(".//mesh"):
             source = mesh.get("filename", "")
@@ -155,7 +167,7 @@ class SelfCollisionGuard:
             geometry_owners.append(owner(link))
             geometry.geometry.computeLocalAABB()
         represented = set(geometry_links)
-        required = {link for link in links if owner(link) is not inactive}
+        required = {link for link in links - excluded_links if owner(link) is not inactive}
         if not required.issubset(represented):
             missing = sorted(required - represented)
             raise ValueError(f"受检连杆缺少碰撞几何 / Checked links lack collision geometry: {missing}")
@@ -257,7 +269,7 @@ class ArmModel:
     coordinates zero; the raised VR posture adds +/-pi/2 at J7.
     """
 
-    def __init__(self, description_dir, sides=("left", "right"), collision_margin=.001):
+    def __init__(self, description_dir, sides=("left", "right"), collision_margin=.001, *, gripper_model=False):
         self.description_dir = Path(description_dir).resolve(strict=True)
         self.sides = tuple(sides)
         if (not self.sides or len(self.sides) != len(set(self.sides))
@@ -267,7 +279,7 @@ class ArmModel:
             side: self.description_dir / "config" / f"T701-HT_{side}.yaml"
             for side in self.sides
         }
-        self.guard = SelfCollisionGuard(self.config_paths, margin=collision_margin)
+        self.guard = SelfCollisionGuard(self.config_paths, margin=collision_margin, gripper_model=gripper_model)
         self._collision_lock = threading.RLock()
         self.configs = self.guard.configs
         self.pin = self.guard.pin
@@ -316,6 +328,18 @@ class ArmModel:
                 or np.any(np.maximum(a, b) > self.model.upperPositionLimit[self.q_indices] + 1e-4)):
             raise ValueError("YAML 电机限位超出换算符号后的 URDF 关节限位。 / YAML motor limits exceed the signed URDF joint limits.")
         self.model.gravity.linear = np.array([0., 0., -9.81])
+        self.gripper_display = {}
+        if gripper_model:
+            for side in self.sides:
+                name = GRIPPER_DRIVE_JOINTS[side]
+                if not self.model.existJointName(name):
+                    raise ValueError(f"缺少主动夹指关节 / Missing active gripper joint: {name}")
+                joint = self.model.joints[self.model.getJointId(name)]
+                travel = float(self.model.upperPositionLimit[joint.idx_q])
+                open_angle = float(self.configs[side]["robot"]["gripper_limits"]["upper"])
+                if not np.isfinite(travel) or travel <= 0. or not np.isfinite(open_angle) or open_angle <= 0.:
+                    raise ValueError(f"{side}: 无效的仿真夹爪行程 / Invalid simulated gripper travel.")
+                self.gripper_display[side] = (name, open_angle, travel)
 
     def zeros(self):
         return np.zeros(self.count)
@@ -354,10 +378,20 @@ class ArmModel:
         result = self.pin.computeGeneralizedGravity(self.model, self.data, full)
         return np.clip(self.signs * result[self.v_indices], -self.torque, self.torque)
 
-    def joint_states(self, q, v=None):
+    def joint_states(self, q, v=None, *, grippers=None):
         q = _vector(q, self.count, "joint positions")
         v = np.zeros(self.count) if v is None else _vector(v, self.count, "joint velocities")
-        return self.urdf_names, self.signs * q, self.signs * v
+        names, positions, velocities = self.urdf_names, self.signs * q, self.signs * v
+        if self.gripper_display and grippers is not None:
+            fingers, openings = [], []
+            for side, (name, open_angle, travel) in self.gripper_display.items():
+                # 仿真线性映射，零角度闭合。 / Linear simulation mapping, closed at zero motor angle.
+                fingers.append(name)
+                openings.append(travel * np.clip(grippers[side] / open_angle, 0., 1.))
+            names += tuple(fingers)
+            positions = np.concatenate((positions, openings))
+            velocities = np.concatenate((velocities, np.zeros(len(fingers))))
+        return names, positions, velocities
 
     def collision(self, start, target):
         start, target = self.validate(start), self.validate(target)

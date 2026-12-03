@@ -8,6 +8,7 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 import threading
+import time
 
 import pytest
 import numpy as np
@@ -79,7 +80,7 @@ def test_launch_entry_points_match_package_scripts(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     description = module.generate_launch_description()
     declarations = {entry.name for entry in description.entities if hasattr(entry, 'name')}
-    assert {'simulate', 'arms', 'enable_on_start', 'state_rate', 'rviz'} <= declarations
+    assert {'simulate', 'arms', 'enable_on_start', 'state_rate', 'rviz', 'gripper_model'} <= declarations
 
 
 def test_demo_default_only_reads_state():
@@ -138,6 +139,14 @@ def test_mode_entry_preserves_allowed_hardware_options():
     assert 'simulate:=false' in arguments
 
 
+def test_simulation_entry_forwards_gripper_model_opt_in():
+    process, domain, arguments = _entry_dispatch(['sim', 'gripper_model:=true', 'arms:=right'])
+    assert process.returncode == 0, process.stderr
+    assert domain == '20'
+    assert arguments == ['launch', 't701_ht_ros2', 'sdk.launch.py', 'simulate:=true',
+                         'rviz:=true', 'gripper_model:=true', 'arms:=right']
+
+
 @pytest.mark.parametrize('environment', [
     {'T701_HT_SIM_DOMAIN_ID': '21'},
     {'T701_HT_SIM_DOMAIN_ID': '021', 'T701_HT_REAL_DOMAIN_ID': '21'},
@@ -154,6 +163,7 @@ def test_mode_entry_rejects_overlapping_or_invalid_domains(environment):
 @pytest.mark.parametrize('arguments', [
     ['sim', 'simulate:=false'],
     ['real', 'simulate:=true'],
+    ['real', 'gripper_model:=true'],
     ['real', 'launch', 't701_ht_ros2', 'display.launch.py'],
     ['real', 'run', 't701_ht_ros2', 'driver'],
     ['real', 'demo', '--target', 'sim'],
@@ -240,6 +250,24 @@ def test_demo_main_sends_no_motion_when_backend_confirmation_fails(monkeypatch):
         getattr(host, name).assert_not_called()
     host.destroy_node.assert_called_once()
     shutdown.assert_called_once()
+
+
+def test_gripper_demo_does_not_publish_while_driver_is_braked(monkeypatch):
+    from t701_ht_ros2 import demo_node as demo
+
+    publisher = Mock()
+    publisher.get_subscription_count.return_value = 1
+    host = SimpleNamespace(wait_state=Mock(), latest=SimpleNamespace(name=['left_joint1']),
+                           create_publisher=Mock(return_value=publisher), destroy_publisher=Mock(),
+                           last_diagnostics={'enabled': 'False', 'mode': 'braked', 'backend': 'sim'},
+                           diagnostics_time=time.monotonic())
+    host.require_gripper_ready = lambda: DemoNode.require_gripper_ready(host)
+    monkeypatch.setattr(demo.rclpy, 'ok', lambda: True)
+
+    with pytest.raises(RuntimeError, match=r'\./start\.sh sim demo --mode enable'):
+        DemoNode.gripper(host, 'left', 2.2)
+    publisher.publish.assert_not_called()
+    host.destroy_publisher.assert_called_once_with(publisher)
 
 
 def test_diagnostics_identifies_the_actual_backend():

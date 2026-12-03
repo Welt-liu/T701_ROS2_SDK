@@ -30,5 +30,15 @@
     "Mesh references changed to package://t701_ht_description/meshes/<name>.",
     "Configuration paths changed to independent ROS 2 description package layout."
   ],
-  "collision_scope": "URDF contains body and 14 arm links; gripper fingers, cables and external objects are absent."
+  "collision_scope": "The default URDF collision model covers the body and 14 arm links.",
+  "gripper_simulation": {
+    "repository": "Seeed-Projects/reBot-Arm-T701-SDK",
+    "commit": "d0c122f2bad4586dd7eb42bfb6a28a17b8ba5e25",
+    "urdf": "T701-HT_URDF/urdf/T701-HT-gripper.urdf",
+    "meshes": "T701-HT_URDF/meshes/gripper/",
+    "adaptations": [
+      "Mesh references changed to package://t701_ht_description/meshes/gripper/<name>.",
+      "The ROS 2 driver excludes the four movable finger links from collision checks and retains the wrist housing."
+    ]
+  }
 }

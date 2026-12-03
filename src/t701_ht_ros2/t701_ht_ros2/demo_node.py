@@ -129,16 +129,20 @@ class DemoNode(Node):
         finally:
             self.destroy_client(client)
 
-    def watch(self, duration):
+    def watch(self, duration, *, gripper_side=None):
         self.wait_state()
         deadline = time.monotonic() + duration
         report_at = 0.
         while rclpy.ok() and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=.1)
             if time.monotonic() >= report_at:
-                values = ', '.join(f'{n}={q:+.3f}' for n, q in
-                                   zip(self.latest.name, self.latest.position))
-                self.get_logger().info(f'电机位置 / Motor positions (rad): {values}')
+                angle = (self.last_diagnostics or {}).get(f'{gripper_side}_gripper_rad')
+                if gripper_side is not None and angle is not None:
+                    self.get_logger().info(f'仿真夹爪 / Simulated {gripper_side} gripper: {float(angle):.3f} rad')
+                else:
+                    values = ', '.join(f'{n}={q:+.3f}' for n, q in
+                                       zip(self.latest.name, self.latest.position))
+                    self.get_logger().info(f'电机位置 / Motor positions (rad): {values}')
                 report_at = time.monotonic() + 1.
 
     def wait_home(self, timeout=45.):
@@ -206,7 +210,29 @@ class DemoNode(Node):
                 self.get_logger().info('已发送取消请求，驱动负责平滑回零和刹车。 / Cancellation sent. The driver handles the smooth return and brake.')
             raise
 
+    def require_gripper_ready(self):
+        deadline = time.monotonic() + 3.
+        while (rclpy.ok() and time.monotonic() < deadline
+               and time.monotonic() - self.diagnostics_time > 2.):
+            rclpy.spin_once(self, timeout_sec=.1)
+        status = self.last_diagnostics or {}
+        if time.monotonic() - self.diagnostics_time > 2. or not status:
+            raise RuntimeError('未收到最新的驱动诊断，请检查仿真或真机驱动。 / No recent driver diagnostics. Check the driver.')
+        if status.get('last_error') or status.get('mode') == 'fault':
+            raise RuntimeError(status.get('last_error') or '驱动故障，请检查 /diagnostics。 / Driver fault. Check /diagnostics.')
+        if status.get('enabled') != 'True':
+            mode = status.get('backend')
+            if mode in ('sim', 'real'):
+                command = f'./start.sh {mode} demo --mode enable'
+                raise RuntimeError(f'驱动未使能，请先运行 `{command}`。 / Driver disabled. Run `{command}` first.')
+            raise RuntimeError('驱动未使能，请先运行使能示例。 / Driver disabled. Run the enable demo first.')
+        if status.get('mode') in ('homing', 'gripper_homing'):
+            raise RuntimeError('请等回零完成后再运行夹爪例程。 / Wait for homing to finish before running the gripper demo.')
+        return status
+
     def gripper(self, side, target):
+        if not -.2 <= target <= 2.2:
+            raise ValueError('夹爪目标须为 -0.2 至 2.2 rad。 / Gripper target must be within -0.2 to 2.2 rad.')
         self.wait_state()
         if not any(name.startswith(side + '_') for name in self.latest.name):
             raise ValueError(f'驱动未选择该侧机械臂 / Arm is not selected by the driver: {side}')
@@ -217,10 +243,24 @@ class DemoNode(Node):
                 rclpy.spin_once(self, timeout_sec=.1)
             if publisher.get_subscription_count() == 0:
                 raise RuntimeError('夹爪话题没有订阅者。 / Gripper subscription unavailable.')
+            status = self.require_gripper_ready()
+            feedback_key = f'{side}_gripper_rad'
             message = Float64()
             message.data = target
+            sent_at = time.monotonic()
             publisher.publish(message)
-            self.get_logger().info('夹爪目标已发送，此单次话题不提供到位确认。 / Gripper target sent. This one-shot topic has no arrival acknowledgement.')
+            if feedback_key in status:
+                deadline = sent_at + 3.
+                while rclpy.ok() and time.monotonic() < deadline:
+                    rclpy.spin_once(self, timeout_sec=.1)
+                    if self.diagnostics_time <= sent_at:
+                        continue
+                    feedback = self.require_gripper_ready().get(feedback_key)
+                    if feedback is not None and math.isclose(float(feedback), target, abs_tol=1e-6):
+                        self.get_logger().info(f'仿真夹爪已到位 / Simulated {side} gripper reached {target:.3f} rad')
+                        return
+                raise RuntimeError('未确认仿真夹爪到位，请查看驱动日志。 / No simulated gripper arrival confirmed. Check the driver log.')
+            self.get_logger().info('夹爪目标已发送，此驱动未报告夹爪到位状态。 / Gripper target sent. This driver does not report gripper arrival.')
             rclpy.spin_once(self, timeout_sec=.2)
         finally:
             self.destroy_publisher(publisher)
@@ -360,7 +400,7 @@ def main(args=None):
             node.call_trigger('/t701_ht/stop')
         elif options.mode == 'gripper':
             node.gripper(options.side, options.gripper)
-            node.watch(options.duration)
+            node.watch(options.duration, gripper_side=options.side)
             node.wait_home()
         elif options.mode == 'ik':
             node.ik(options.side, options.duration)
