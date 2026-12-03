@@ -18,9 +18,10 @@ from t701_ht_ros2.model import GRIPPER_URDF
 def _nodes(context):
     description = Path(get_package_share_directory('t701_ht_description'))
     sdk = Path(get_package_share_directory('t701_ht_ros2'))
-    gripper_model = IfCondition(LaunchConfiguration('gripper_model')).evaluate(context)
-    if gripper_model and not IfCondition(LaunchConfiguration('simulate')).evaluate(context):
-        raise ValueError('带可动夹爪的模型仅用于仿真。 / The movable gripper model is simulation-only.')
+    simulate = IfCondition(LaunchConfiguration('simulate')).evaluate(context)
+    arms = LaunchConfiguration('arms').perform(context)
+    model_choice = LaunchConfiguration('gripper_model').perform(context)
+    gripper_model = (not simulate or arms == 'dual') if model_choice == 'auto' else model_choice == 'true'
     urdf = GRIPPER_URDF if gripper_model else 'T701-HT.urdf'
     robot_description = (description / 'urdf' / urdf).read_text()
     return [
@@ -33,6 +34,7 @@ def _nodes(context):
                  'enable_on_start': ParameterValue(LaunchConfiguration('enable_on_start'), value_type=bool),
                  'state_rate': ParameterValue(LaunchConfiguration('state_rate'), value_type=float),
                  'gripper_model': gripper_model,
+                 'gravity_model': ParameterValue(LaunchConfiguration('gravity_model'), value_type=str),
                  'description_dir': str(description),
              }]),
         Node(package='rviz2', executable='rviz2', output='screen',
@@ -51,7 +53,9 @@ def generate_launch_description():
                               description='仅真机：在启动时显式使能运动 / Hardware only: explicitly enable motion at startup'),
         DeclareLaunchArgument('state_rate', default_value='50.0'),
         DeclareLaunchArgument('rviz', default_value='false'),
-        DeclareLaunchArgument('gripper_model', default_value='false', choices=['true', 'false'],
-                              description='仿真显示可动夹爪 / Show movable grippers in simulation'),
+        DeclareLaunchArgument('gripper_model', default_value='auto', choices=['auto', 'true', 'false'],
+                              description='真机和双臂仿真默认使用带夹爪模型 / Use the gripper model by default on hardware and in dual-arm simulation'),
+        DeclareLaunchArgument('gravity_model', default_value='auto', choices=['auto', 'standard', 'gripper'],
+                              description='真机重力前馈模型，auto 跟随控制模型 / Hardware gravity feedforward model; auto follows the control model'),
         OpaqueFunction(function=_nodes),
     ])

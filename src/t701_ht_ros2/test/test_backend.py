@@ -109,13 +109,14 @@ def fake_clock(monkeypatch):
     return clock
 
 
-def make_hardware(description, monkeypatch, clock, sides=("left", "right"), native=None):
+def make_hardware(description, monkeypatch, clock, sides=("left", "right"), native=None, gravity_model=None):
     @contextmanager
     def prepared(config, bindings_path):
         yield description / "unused_native.yaml", [{"can_port": i + 1} for i in range(len(sides))]
     monkeypatch.setattr(backend, "prepared_config", prepared)
     native = native or Native(sides, clock)
-    hardware = backend.SDKBackend(Model(sides), description, native_factory=lambda path: native)
+    hardware = backend.SDKBackend(Model(sides), description, native_factory=lambda path: native,
+                                  gravity_model=gravity_model)
     return hardware, native
 
 
@@ -187,6 +188,27 @@ def test_invalid_feedback_blocks_entire_frame(description, monkeypatch, fake_clo
     assert len(native.frames) == before
     assert all(m.command == ("read",) for m in native.motors)
     hardware.brake()
+
+
+def test_alternate_gravity_uses_measured_pose_and_existing_motor_limits(description, monkeypatch, fake_clock):
+    measured = []
+
+    def gravity(q):
+        measured.append(q.copy())
+        return np.array([1., -2., 3., -4., 5., 20., -20.])
+
+    hardware, native = make_hardware(description, monkeypatch, fake_clock, ("right",),
+                                     gravity_model=NS(gravity=gravity))
+    for index, motor in enumerate(hardware.motors["right"][:7], start=1):
+        motor.pos = index * .01
+    assert hardware.gravity_feedforward() is None
+    hardware.command(np.zeros(7), np.zeros(7))
+    np.testing.assert_allclose(measured[0], np.arange(1, 8) * .01)
+    expected = (1., -2., 3., -4., 5., 10., -10.)
+    assert hardware.gravity_feedforward() == expected
+    assert tuple(native.frames[-1][1][f"ros_right_{i}"][3] for i in range(1, 8)) == expected
+    hardware.brake()
+    assert hardware.gravity_feedforward() is None
 
 
 def test_invalid_position_velocity_never_queue_commands(description, monkeypatch, fake_clock):

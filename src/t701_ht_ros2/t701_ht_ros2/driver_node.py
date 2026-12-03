@@ -115,6 +115,7 @@ class DriverNode(Node):
         self.declare_parameter('command_duration', 2.)
         self.declare_parameter('description_dir', '')
         self.declare_parameter('gripper_model', False)
+        self.declare_parameter('gravity_model', 'auto')
         self._lock = threading.RLock()
         self._closing = False
         self._goal_pending = False
@@ -123,12 +124,19 @@ class DriverNode(Node):
         self._group = ReentrantCallbackGroup()
         simulate = bool(self.get_parameter('simulate').value)
         self.gripper_model = bool(self.get_parameter('gripper_model').value)
-        if self.gripper_model and not simulate:
-            raise ValueError('带可动夹爪的模型仅用于仿真。 / The movable gripper model is simulation-only.')
         self.backend_mode = 'sim' if simulate else 'real'
         selection = str(self.get_parameter('arms').value)
         if selection not in ('left', 'right', 'dual'):
             raise ValueError('arms 必须是 left、right 或 dual。 / arms must be left, right, or dual.')
+        gravity_choice = self.get_parameter('gravity_model').value
+        if gravity_choice not in ('auto', 'standard', 'gripper'):
+            raise ValueError('gravity_model 必须是 auto、standard 或 gripper。 / gravity_model must be auto, standard, or gripper.')
+        if simulate and gravity_choice == 'gripper':
+            raise ValueError('gravity_model:=gripper 仅用于真机。 / gravity_model:=gripper is hardware-only.')
+        control_model = 'gripper' if self.gripper_model else 'standard'
+        self.gravity_source = control_model if gravity_choice == 'auto' else gravity_choice
+        if not simulate and selection == 'dual' and self.gravity_source != control_model:
+            raise ValueError('重力模型与控制模型不同的 A/B 测试仅限单臂。 / Using a different model for gravity is supported only in single-arm A/B tests.')
         rate = float(self.get_parameter('state_rate').value)
         if not math.isfinite(rate) or not 5. <= rate <= 100.:
             raise ValueError('state_rate 必须在 5 到 100 Hz 之间。 / state_rate must be between 5 and 100 Hz.')
@@ -139,7 +147,13 @@ class DriverNode(Node):
         directory = Path(directory or get_package_share_directory('t701_ht_description'))
         sides = ('left', 'right') if selection == 'dual' else (selection,)
         self.model = ArmModel(directory, sides, gripper_model=self.gripper_model)
-        backend = SimBackend(self.model) if simulate else SDKBackend(self.model, directory)
+        gravity_model = None
+        if not simulate and self.gravity_source != control_model:
+            gravity_model = ArmModel(directory, sides, gripper_model=self.gravity_source == 'gripper')
+            if (gravity_model.urdf_names != self.model.urdf_names
+                    or not np.array_equal(gravity_model.signs, self.model.signs)):
+                raise ValueError('重力模型的电机坐标与控制模型不一致。 / Gravity and control models use different motor coordinates.')
+        backend = SimBackend(self.model) if simulate else SDKBackend(self.model, directory, gravity_model=gravity_model)
         try:
             self.engine = Engine(self.model, backend, sample_period=1. / rate)
         except BaseException:
@@ -190,7 +204,7 @@ class DriverNode(Node):
 
     def _check_parameters(self, parameters):
         controlled = {'simulate', 'arms', 'enable_on_start', 'state_rate',
-                      'command_duration', 'description_dir', 'gripper_model'}
+                      'command_duration', 'description_dir', 'gripper_model', 'gravity_model'}
         return SetParametersResult(successful=not any(p.name in controlled for p in parameters),
                                    reason='restart the driver to change its configuration')
 
@@ -247,9 +261,16 @@ class DriverNode(Node):
                 return
             info = dict(self.engine.status)
             info['backend'] = self.backend_mode
+            info['gripper_model'] = self.gripper_model
             if self.backend_mode == 'sim':
                 for side, position in self.engine.backend.gripper_positions().items():
                     info[f'{side}_gripper_rad'] = position
+            else:
+                info['gravity_model'] = self.gravity_source
+                applied = self.engine.backend.gravity_feedforward()
+                if applied is not None:
+                    for name, torque in zip(self.model.names, applied):
+                        info[f'{name}_gravity_nm'] = f'{torque:.6f}'
         state = DiagnosticStatus()
         state.name = 't701_ht_driver'
         state.hardware_id = 'T701-HT'
@@ -306,9 +327,9 @@ class DriverNode(Node):
 
     def _home(self, _request, response):
         try:
-            self.engine.home()
+            token = self.engine.home()
             response.success = True
-            response.message = '已受理平滑回零请求，请通过 motor_states 和 diagnostics 确认到位。 / Smooth return accepted. Monitor motor_states and diagnostics for arrival.'
+            response.message = f'已受理平滑回零请求 / Smooth return accepted. home_id={token}'
         except Exception as error:
             response.success = False
             response.message = str(error)

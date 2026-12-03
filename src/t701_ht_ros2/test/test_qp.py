@@ -8,6 +8,8 @@ import sys
 import numpy as np
 import pytest
 
+from t701_ht_ros2.backend import SimBackend
+from t701_ht_ros2.engine import Engine
 from t701_ht_ros2.model import ArmModel
 from t701_ht_ros2.qp_adapter import ArmQPAdapter, SDK_QP_SHA256
 from t701_ht_ros2.qp_ik import PinocchioOSQPIK
@@ -108,6 +110,21 @@ def test_adapter_collision_rejects_and_resets_qp_velocity(model, monkeypatch):
         solver.step(q[:7], target, .02)
     assert adapter.collision_blocked
     np.testing.assert_array_equal(solver.previous_velocity, np.zeros(7))
+
+
+def test_qp_timeout_reports_measured_and_solver_residuals(model, monkeypatch):
+    backend = SimBackend(model)
+    engine = Engine(model, backend, enabled=True)
+    goal = model.zeros()
+    goal[7] = -.06
+    target = model.forward(goal)["right"]
+    token = engine.submit_pose("right", target)
+    monkeypatch.setattr(backend, "command", lambda q, v: None)
+    engine.tick(engine._active['start'] + 20.1)
+    assert not engine.result(token)['success']
+    assert engine.status['mode'] == 'ik_hold'
+    error = engine.status['last_error']
+    assert 'measured=26.7 mm' in error and 'solver=' in error and 'max joint error right_joint' in error
 
 
 def test_adapter_predicts_velocity_and_retains_full_arm_context(model, monkeypatch):

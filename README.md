@@ -105,6 +105,8 @@ sudo usermod -aG dialout "$USER"
 
 **保持终端 A 运行，后续操作在新开的终端 B 中执行。** 终端 B 也要位于 SDK 根目录。真机启动后只读取反馈，运动尚未使能。
 
+真机默认使用 `T701-HT-gripper.urdf`。自碰撞检查覆盖机身、手臂和腕部壳体，跳过四个可动夹指。RViz2 按夹爪电机反馈估算开度，显示值未经真机标定。需要旧模型时，在原启动命令后加 `gripper_model:=false`。
+
 只使用一条机械臂时，先关闭原驱动，再从下面两条命令中选择一条启动：
 
 左臂：
@@ -360,7 +362,7 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh real
 ./start.sh real service call /t701_ht/set_enabled std_srvs/srv/SetBool '{data: false}'
 ```
 
-以上是四项独立操作，按需要执行。服务 `success: true` 表示请求已受理。回零完成以实际关节位置、速度及诊断 `mode=braked` 为准；需要等待完成的客户端使用 `demo --mode home`。
+以上是四项独立操作，按需要执行。回零服务返回 `success: true` 表示请求已受理。通过 `/diagnostics` 中对应任务的 `home_phase=complete` 确认完成，或使用 `demo --mode home` 等待结果。
 
 </details>
 
@@ -380,7 +382,7 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh real
 ./start.sh sim arms:=dual
 ```
 
-**保持终端 A 运行，后续操作在新开的终端 B 中执行。** 终端 B 也要位于 SDK 根目录。此时仿真已启动，终端和 RViz2 中不会连接真实电机。
+**保持终端 A 运行，后续操作在新开的终端 B 中执行。** 终端 B 也要位于 SDK 根目录。双臂仿真及其所有例程默认使用带可动夹指的模型。需要旧模型时，在启动命令后加 `gripper_model:=false`。
 
 只使用一条机械臂时，先关闭原驱动，再从下面两条命令中选择一条启动：
 
@@ -466,13 +468,13 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh real
 
 ### 3.7 夹爪控制
 
-要在 RViz2 中显示夹指开合，先在终端 A 启动可选仿真模型：
+双臂仿真默认在 RViz2 中显示夹指开合。在终端 A 启动：
 
 ```bash
-./start.sh sim gripper_model:=true
+./start.sh sim arms:=dual
 ```
 
-在终端 B 按下方步骤先使能，再运行夹爪例程。每次演示回零并刹车后，下一轮需重新使能。可用 `--gripper 2.2` 演示全开。仿真将 `0～2.2 rad` 线性映射到每指 `0～50 mm` 的行程。四个可动夹指只用于显示，碰撞检查覆盖机身、手臂和腕部壳体。默认启动仍使用原模型。
+在终端 B 按下方步骤先使能，再运行夹爪例程。每次演示回零并刹车后，下一轮需重新使能。可用 `--gripper 2.2` 演示全开。仿真将 `0～2.2 rad` 线性映射到每指 `0～50 mm` 的行程。四个可动夹指只用于显示，碰撞检查覆盖机身、手臂和腕部壳体。单臂仿真可用 `gripper_model:=true` 启用可动夹指。
 
 左夹爪目标为 0.4 rad：
 
@@ -647,7 +649,7 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh sim
 ./start.sh sim service call /t701_ht/set_enabled std_srvs/srv/SetBool '{data: false}'
 ```
 
-以上是四项独立操作，按需要执行。服务 `success: true` 表示请求已受理。回零完成以实际关节位置、速度及诊断 `mode=braked` 为准；需要等待完成的客户端使用 `demo --mode home`。
+以上是四项独立操作，按需要执行。回零服务返回 `success: true` 表示请求已受理。通过 `/diagnostics` 中对应任务的 `home_phase=complete` 确认完成，或使用 `demo --mode home` 等待结果。
 
 </details>
 
@@ -687,7 +689,8 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh sim
 |---|---|---|
 | `arms` | `dual` | `left` / `right` / `dual` |
 | `rviz` | `true` | 是否打开 RViz2 |
-| `gripper_model` | `false` | 仿真专用，显示可动夹指 |
+| `gripper_model` | `auto` | `auto` 在真机和双臂仿真使用带夹爪模型。`false` 切回旧模型 |
+| `gravity_model` | `auto` | 真机重力前馈默认跟随控制模型。单臂 A/B 测试可显式选 `standard` 或 `gripper` |
 | `state_rate` | `50.0` | 控制与状态发布频率，5～100 Hz |
 | `enable_on_start` | `false` | 真机启动时是否立即使能；仿真自动使能 |
 
@@ -726,7 +729,7 @@ QP 使用 Python SDK 的同一份 `qp_ik.py`，保留关节位置/速度/加速�
 
 轨迹在执行前检查曲线及采样路径，执行时检查当前状态至目标段及短时预测。几何采样的关节步长最多 0.025 rad。碰撞目标被拦截并保持当前位置，需重新给出可行目标；不自动规划绕障路线。
 
-单臂模式只检查所选机械臂与本体。可选仿真模型可在 RViz2 显示夹指开合，四个可动夹指不参与碰撞检测。线缆和外部障碍物不在检测范围内。这是离散网格检查，不计算动力学接触或制动距离。
+单臂模式只检查所选机械臂与本体。带夹爪的仿真模型可在 RViz2 显示夹指开合，四个可动夹指不参与碰撞检测。线缆和外部障碍物不在检测范围内。这是离散网格检查，不计算动力学接触或制动距离。
 
 ### 5.3 收尾规则
 
@@ -739,6 +742,8 @@ QP 使用 Python SDK 的同一份 `qp_ik.py`，保留关节位置/速度/加速�
 - 反馈失效、电机故障、跟踪异常或控制周期停顿：进入 `fault` 并刹车。
 - 回零路径被碰撞检查拒绝或未到位：报告错误并刹车，不报告回零成功。
 
+回零例程按任务编号读取驱动结果，并在终端打印回零请求和结果。各轴目标、实测角度、误差和速度可在 `/diagnostics` 查看。发送阻尼刹车之前，每个臂关节的位置误差须不超过 0.040 rad，速度绝对值须不超过 0.080 rad/s，且夹爪须到位。阻尼刹车指令发送成功即报告回零完成，并禁用运动控制。发送失败则报告回零失败。阻尼模式下，关节仍可能受重力而移动。
+
 ### 5.4 真机控制参数
 
 实机使用 MIT 位置/速度指令和重力前馈，J1～J7 参数如下：
@@ -749,6 +754,28 @@ QP 使用 Python SDK 的同一份 `qp_ik.py`，保留关节位置/速度/加速�
 | KD | `[3, 5, 6, 2.5, 1.5, 1, 1]` |
 
 夹爪 KP=5、KD=0.5，速度上限 0.5 rad/s。每块板子使用一个原生 SDK 对象统一下发所选机械臂命令。
+
+#### 真机重力补偿 A/B 测试
+
+在右臂空载、同一静止姿态下分两轮测试。两轮都使用旧控制模型，第一轮用 `standard` 重力前馈，第二轮用 `gripper` 重力前馈，便于只对比补偿力矩。
+
+```bash
+# 第一轮 A
+./start.sh real arms:=right rviz:=false gripper_model:=false gravity_model:=standard
+# 第二轮 B
+./start.sh real arms:=right rviz:=false gripper_model:=false gravity_model:=gripper
+```
+
+确认姿态和运行区域正常后，在终端 B 执行。`/diagnostics` 的 `right_joint1_gravity_nm` 等字段是最近一次下发的重力前馈，`/t701_ht/motor_states` 的 `effort` 是电机实测力矩。
+
+```bash
+./start.sh real demo --mode enable
+./start.sh real topic echo /diagnostics --once
+./start.sh real topic echo /t701_ht/motor_states --once
+./start.sh real demo --mode stop
+```
+
+停止后退出终端 A，再切换模型。第二轮保持与第一轮相同的空载姿态和夹爪状态。
 
 ![控制与可视化流程](assets/docs/control_workflow.png)
 

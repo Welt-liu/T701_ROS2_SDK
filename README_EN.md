@@ -105,6 +105,8 @@ Open terminal A in the SDK root and start both arms with RViz2:
 
 **Keep terminal A running. Open terminal B for all operations below.** Terminal B must also be in the SDK root. Hardware startup reads feedback with motion disabled.
 
+Hardware uses `T701-HT-gripper.urdf` by default. Self-collision checks cover the body, arms, and wrist housings and exclude all four movable fingers. RViz2 estimates finger travel from motor feedback with an uncalibrated mapping. Add `gripper_model:=false` to a launch command to select the original model.
+
 For a single arm, close the existing driver first, then choose one of these launch commands:
 
 Left arm:
@@ -360,7 +362,7 @@ For the right side, use `/t701_ht/right_gripper`. A direct topic command only se
 ./start.sh real service call /t701_ht/set_enabled std_srvs/srv/SetBool '{data: false}'
 ```
 
-These are four independent operations; run the required command. A service reply of `success: true` means the request was accepted. Confirm home completion from joint position, velocity, and diagnostic `mode=braked`. Clients that wait for completion can use `demo --mode home`.
+These are four independent operations. A home service reply of `success: true` means the request was accepted. Check `/diagnostics` for `home_phase=complete` on the corresponding task, or use `demo --mode home` to wait for the result.
 
 </details>
 
@@ -380,7 +382,7 @@ Open terminal A in the SDK root and start both arms with RViz2:
 ./start.sh sim arms:=dual
 ```
 
-**Keep terminal A running. Open terminal B for all operations below.** Terminal B must also be in the SDK root. Simulation is running; neither the driver nor RViz2 connects to physical motors.
+**Keep terminal A running. Open terminal B for all operations below.** Both terminals must be in the SDK root. Dual-arm simulation and its demos use the movable-gripper model by default. Add `gripper_model:=false` at launch to select the original model.
 
 For a single arm, close the existing driver first, then choose one of these launch commands:
 
@@ -466,13 +468,13 @@ The demonstration creates a nearby tool-pose target from the current posture, se
 
 ### 3.7 Gripper control
 
-To show moving fingers in RViz2, start the optional simulation model in terminal A:
+Dual-arm simulation shows moving fingers in RViz2 by default. Start it in terminal A:
 
 ```bash
-./start.sh sim gripper_model:=true
+./start.sh sim arms:=dual
 ```
 
-In terminal B, enable the driver and run a gripper example below. Enable again before each run after homing and braking. Use `--gripper 2.2` for full opening. The simulation maps `0–2.2 rad` linearly to `0–50 mm` of travel per finger. Collision checks cover the body, arms, and wrist housings. The four movable fingers are used for display. The default launch still uses the original model.
+In terminal B, enable the driver and run a gripper example below. Enable again before each run after homing and braking. Use `--gripper 2.2` for full opening. The simulation maps `0–2.2 rad` linearly to `0–50 mm` of travel per finger. Collision checks cover the body, arms, and wrist housings. The four movable fingers are used for display. To use movable fingers in single-arm simulation, start with `gripper_model:=true`.
 
 Set the left gripper to 0.4 rad:
 
@@ -647,7 +649,7 @@ For the right side, use `/t701_ht/right_gripper`. A direct topic command only se
 ./start.sh sim service call /t701_ht/set_enabled std_srvs/srv/SetBool '{data: false}'
 ```
 
-These are four independent operations; run the required command. A service reply of `success: true` means the request was accepted. Confirm home completion from joint position, velocity, and diagnostic `mode=braked`. Clients that wait for completion can use `demo --mode home`.
+These are four independent operations. A home service reply of `success: true` means the request was accepted. Check `/diagnostics` for `home_phase=complete` on the corresponding task, or use `demo --mode home` to wait for the result.
 
 </details>
 
@@ -687,7 +689,8 @@ Single-arm mode creates tool and gripper interfaces only for the selected side.
 |---|---|---|
 | `arms` | `dual` | `left` / `right` / `dual` |
 | `rviz` | `true` | Open RViz2 |
-| `gripper_model` | `false` | Simulation only, show movable fingers |
+| `gripper_model` | `auto` | `auto` uses the movable-gripper model on hardware and in dual-arm simulation. Use `false` for the original model |
+| `gravity_model` | `auto` | Hardware gravity feedforward follows the control model by default. Select `standard` or `gripper` for single-arm A/B tests |
 | `state_rate` | `50.0` | Control/state rate, 5–100 Hz |
 | `enable_on_start` | `false` | Enable hardware at startup; simulation enables automatically |
 
@@ -726,7 +729,7 @@ Checks cover same-arm collision, arm-to-body collision, and inter-arm collision 
 
 Trajectories undergo curve and sampled-path checks before execution. Runtime checks cover the current-to-target segment and short predictions. Maximum joint sampling step is 0.025 rad. Collision-blocked targets are rejected and the current position is held; send another feasible target. The driver does not plan an alternate route.
 
-Single-arm mode checks the selected arm and body. The optional simulation model shows finger movement in RViz2 and excludes the four movable fingers from collision checks. Cables and external obstacles are outside the checked geometry. Checks sample discrete poses and do not calculate dynamic contact or stopping distance.
+Single-arm mode checks the selected arm and body. The movable-gripper simulation model shows finger movement in RViz2 and excludes the four movable fingers from collision checks. Cables and external obstacles are outside the checked geometry. Checks sample discrete poses and do not calculate dynamic contact or stopping distance.
 
 ### 5.3 Completion rules
 
@@ -739,6 +742,8 @@ Single-arm mode checks the selected arm and body. The optional simulation model 
 - Invalid feedback, motor faults, tracking faults, or a stalled control cycle: enter `fault` and brake.
 - A rejected home path or failure to arrive: report an error and brake, without reporting home success.
 
+The home demo follows the driver's result by task ID and prints when the request is accepted and when it finishes. Each joint's target, measured position, error, and speed are available on `/diagnostics`. Before sending damping brake, the driver verifies that each arm joint is within 0.040 rad of zero and at or below 0.080 rad/s, and that the grippers are within tolerance. The driver reports home complete and disables motion control as soon as it sends the damping brake command successfully. A send error fails the home task. Joints can still move under gravity in damping mode.
+
 ### 5.4 Hardware control gains
 
 Hardware uses MIT position/velocity commands with gravity feedforward. J1–J7 gains:
@@ -749,6 +754,28 @@ Hardware uses MIT position/velocity commands with gravity feedforward. J1–J7 g
 | KD | `[3, 5, 6, 2.5, 1.5, 1, 1]` |
 
 Gripper KP=5, KD=0.5, with a speed limit of 0.5 rad/s. One native SDK object per board sends commands for the selected arms.
+
+#### Hardware gravity A/B test
+
+Test the unloaded right arm in the same stationary pose in both runs. Use the original control model for both runs, and switch gravity feedforward from `standard` to `gripper` to isolate its effect.
+
+```bash
+# Run A
+./start.sh real arms:=right rviz:=false gripper_model:=false gravity_model:=standard
+# Run B
+./start.sh real arms:=right rviz:=false gripper_model:=false gravity_model:=gripper
+```
+
+Check the pose and workspace, then use terminal B. `/diagnostics` reports the last sent gravity feedforward, for example `right_joint1_gravity_nm`. The `effort` field in `/t701_ht/motor_states` reports measured motor torque.
+
+```bash
+./start.sh real demo --mode enable
+./start.sh real topic echo /diagnostics --once
+./start.sh real topic echo /t701_ht/motor_states --once
+./start.sh real demo --mode stop
+```
+
+Stop and exit the first driver before switching models. Keep the same unloaded arm pose and gripper state for the second run.
 
 ![Control and visualization workflow](assets/docs/control_workflow.png)
 

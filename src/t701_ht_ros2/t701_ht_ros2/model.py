@@ -385,7 +385,7 @@ class ArmModel:
         if self.gripper_display and grippers is not None:
             fingers, openings = [], []
             for side, (name, open_angle, travel) in self.gripper_display.items():
-                # 仿真线性映射，零角度闭合。 / Linear simulation mapping, closed at zero motor angle.
+                # 线性显示映射，零角度闭合。 / Linear visualization mapping, closed at zero motor angle.
                 fingers.append(name)
                 openings.append(travel * np.clip(grippers[side] / open_angle, 0., 1.))
             names += tuple(fingers)

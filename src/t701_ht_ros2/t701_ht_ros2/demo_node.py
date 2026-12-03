@@ -6,6 +6,7 @@ ROS 2 客户端示例，默认模式仅读取状态。
 import argparse
 import copy
 import math
+import re
 import signal
 import time
 
@@ -108,6 +109,7 @@ class DemoNode(Node):
             if not response.success:
                 raise RuntimeError(response.message)
             self.get_logger().info(response.message)
+            return response.message
         finally:
             self.destroy_client(client)
 
@@ -146,23 +148,36 @@ class DemoNode(Node):
                 report_at = time.monotonic() + 1.
 
     def wait_home(self, timeout=45.):
-        self.latest = None
         requested_at = time.monotonic()
-        self.call_trigger('/t701_ht/home')
+        response = self.call_trigger('/t701_ht/home')
+        match = re.search(r'\bhome_id=(\d+)\b', response or '')
+        if match is None:
+            raise RuntimeError('驱动未返回回零任务编号，无法确认回零结果。请重启到新版驱动。 / No home task ID returned. Restart with the updated driver to check the home result.')
+        token = int(match.group(1))
         start = time.monotonic()
+        detail = '尚未收到本次回零诊断 / No diagnostics for this home request yet'
         while rclpy.ok() and time.monotonic() - start < timeout:
             rclpy.spin_once(self, timeout_sec=.1)
-            message = self.latest
             status = self.last_diagnostics or {}
-            fresh = self.diagnostics_time > requested_at
-            if fresh and (status.get('last_error') or status.get('mode') == 'fault'):
-                raise RuntimeError(status.get('last_error') or '回零期间驱动故障 / Driver fault during return to zero')
-            if message and message.position and all(abs(q) <= .03 for q in message.position):
-                if (message.velocity and all(abs(v) <= .08 for v in message.velocity)
-                        and fresh and status.get('mode') == 'braked'):
-                    self.get_logger().info('所选机械臂和夹爪已到零位，驱动已确认阻尼刹车。 / Selected arms and grippers are at zero. The driver confirmed damping brake.')
-                    return
-        raise RuntimeError('未确认到达零位，请检查 /diagnostics。 / Zero arrival was not confirmed. Check /diagnostics.')
+            if self.diagnostics_time <= requested_at:
+                continue
+            home_id = status.get('home_id', '')
+            if home_id != str(token):
+                if home_id.isdecimal() and int(home_id) > token:
+                    raise RuntimeError(f'回零任务 {token} 已被任务 {home_id} 替代。 / Home {token} was replaced by {home_id}.')
+                continue
+            phase = status.get('home_phase')
+            detail = (f'home_id={token}, phase={phase}, mode={status.get("mode")}, '
+                      f'plan={status.get("home_plan_s", "?")} s, '
+                      f'max_error={status.get("home_max_error_rad", "?")} rad, '
+                      f'max_speed={status.get("home_max_speed_rad_s", "?")} rad/s')
+            if phase == 'complete':
+                self.get_logger().info('机械臂和夹爪已回零，阻尼刹车指令已成功发送。 / Home reached and damping brake command sent successfully.')
+                return
+            if phase in ('failed', 'canceled'):
+                reason = status.get('home_error') or status.get('last_error') or phase
+                raise RuntimeError(f'{reason} [{detail}; end_phase={status.get("home_end_phase", "?")}]')
+        raise RuntimeError(f'等待回零结果超时 / Timed out waiting for home result: {detail}')
 
     def motion(self, mode, duration, amplitude):
         state = self.wait_state()
@@ -266,18 +281,20 @@ class DemoNode(Node):
             self.destroy_publisher(publisher)
 
     def ik(self, side, duration, distance=.01):
-        """A small base-Z pose step, solved by the driver's SDK 2.0 QP, then home.
+        """Ask the driver's SDK 2.0 QP to reach a nearby FK target, then home.
 
-        让驱动通过 SDK 2.0 QP 求解小幅基座 Z 方向位姿运动，随后回零。
+        让驱动通过 SDK 2.0 QP 到达正解生成的邻近位姿，随后回零。
         """
         state = self.wait_state()
         if not any(name.startswith(side + '_') for name in state.name):
             raise ValueError(f'驱动未选择该侧机械臂 / Arm is not selected by the driver: {side}')
         deadline = time.monotonic() + 5.
-        while side not in self.tool_poses and time.monotonic() < deadline:
+        while (side not in self.tool_poses or self.last_diagnostics is None) and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=.1)
         if side not in self.tool_poses:
             raise RuntimeError(f'未收到末端位姿 / No tool pose received on /t701_ht/{side}_tool_pose')
+        if self.last_diagnostics is None:
+            raise RuntimeError('未收到驱动模型诊断。 / No driver model diagnostics received.')
         target = copy.deepcopy(self.tool_poses[side])
         if target.header.frame_id != 'base_link':
             raise ValueError('tool_pose 必须使用 base_link 坐标系。 / tool_pose must be expressed in base_link.')
@@ -292,7 +309,8 @@ class DemoNode(Node):
         from scipy.spatial.transform import Rotation
         sides = tuple(side_name for side_name in ('left', 'right')
                       if any(name.startswith(side_name + '_') for name in state.name))
-        model = ArmModel(get_package_share_directory('t701_ht_description'), sides)
+        model = ArmModel(get_package_share_directory('t701_ht_description'), sides,
+                         gripper_model=self.last_diagnostics.get('gripper_model') == 'True')
         measured = dict(zip(state.name, state.position))
         q = np.array([measured[name] for name in model.names])
         index = model.sides.index(side) * 7
