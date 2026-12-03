@@ -150,3 +150,23 @@ def test_model_config_paths_are_independent_and_self_contained(model):
         assert (path.parent / config["urdf"]["file_path"]).resolve().is_file()
         assert (path.parent / config["robot"]["param_file"]).resolve().is_file()
         assert str(DESCRIPTION.resolve()) in str((path.parent / config["urdf"]["file_path"]).resolve())
+
+
+@pytest.mark.parametrize(('sides', 'active_fingers', 'pair_count'), [
+    (('left',), ('A_l_gripperA',), 21),
+    (('right',), ('A_r_gripperA',), 21),
+    (('left', 'right'), ('A_l_gripperA', 'A_r_gripperA'), 91),
+])
+def test_gripper_simulation_opens_fingers_without_adding_collision_pairs(sides, active_fingers, pair_count):
+    model = ArmModel(DESCRIPTION, sides, gripper_model=True)
+    zero = model.zeros()
+    assert model.model.nq == 18 and model.count == 7 * len(sides)
+    assert model.guard.geometry_model.ngeoms == 15
+    assert len(model.guard.active_pair_indices) == pair_count
+    assert all('gripper' not in link for pair in model.guard.pair_links.values() for link in pair)
+    assert model.collision(zero, zero) is None
+    for angle, opening in [(-.2, 0.), (0., 0.), (1.1, .025), (2.2, .05)]:
+        names, positions, velocities = model.joint_states(zero, grippers=dict.fromkeys(sides, angle))
+        assert names == model.urdf_names + active_fingers
+        assert len(names) == len(positions) == len(velocities)
+        np.testing.assert_allclose(positions[model.count:], opening)

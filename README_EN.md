@@ -466,6 +466,14 @@ The demonstration creates a nearby tool-pose target from the current posture, se
 
 ### 3.7 Gripper control
 
+To show moving fingers in RViz2, start the optional simulation model in terminal A:
+
+```bash
+./start.sh sim gripper_model:=true
+```
+
+In terminal B, enable the driver and run a gripper example below. Enable again before each run after homing and braking. Use `--gripper 2.2` for full opening. The simulation maps `0–2.2 rad` linearly to `0–50 mm` of travel per finger. Collision checks cover the body, arms, and wrist housings. The four movable fingers are used for display. The default launch still uses the original model.
+
 Set the left gripper to 0.4 rad:
 
 ```bash
@@ -679,6 +687,7 @@ Single-arm mode creates tool and gripper interfaces only for the selected side.
 |---|---|---|
 | `arms` | `dual` | `left` / `right` / `dual` |
 | `rviz` | `true` | Open RViz2 |
+| `gripper_model` | `false` | Simulation only, show movable fingers |
 | `state_rate` | `50.0` | Control/state rate, 5–100 Hz |
 | `enable_on_start` | `false` | Enable hardware at startup; simulation enables automatically |
 
@@ -717,7 +726,7 @@ Checks cover same-arm collision, arm-to-body collision, and inter-arm collision 
 
 Trajectories undergo curve and sampled-path checks before execution. Runtime checks cover the current-to-target segment and short predictions. Maximum joint sampling step is 0.025 rad. Collision-blocked targets are rejected and the current position is held; send another feasible target. The driver does not plan an alternate route.
 
-Single-arm mode checks the selected arm and body, without the other arm's live state. Coverage follows the URDF. Finger opening, cables, and external obstacles are not included in collision geometry. RViz2 displays arm-link posture without finger-opening animation. Checks use discrete geometry sampling, without dynamic contact or stopping-distance calculation.
+Single-arm mode checks the selected arm and body. The optional simulation model shows finger movement in RViz2 and excludes the four movable fingers from collision checks. Cables and external obstacles are outside the checked geometry. Checks sample discrete poses and do not calculate dynamic contact or stopping distance.
 
 ### 5.3 Completion rules
 

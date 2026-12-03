@@ -32,6 +32,11 @@ if [[ "${1:-}" == sim || "${1:-}" == real ]]; then
     for option in "$@"; do
       case "$option" in
         arms:=*|rviz:=*|state_rate:=*|enable_on_start:=*) ;;
+        gripper_model:=*)
+          if [[ "$mode" != sim ]]; then
+            printf '%s\n' 'gripper_model 仅用于仿真。 / gripper_model is simulation-only.' >&2
+            exit 2
+          fi ;;
         *) printf '不支持的启动选项 / Unsupported startup option: %s\n' "$option" >&2; exit 2 ;;
       esac
     done

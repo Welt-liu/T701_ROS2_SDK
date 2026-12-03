@@ -114,6 +114,7 @@ class DriverNode(Node):
         self.declare_parameter('state_rate', 50.)
         self.declare_parameter('command_duration', 2.)
         self.declare_parameter('description_dir', '')
+        self.declare_parameter('gripper_model', False)
         self._lock = threading.RLock()
         self._closing = False
         self._goal_pending = False
@@ -121,6 +122,9 @@ class DriverNode(Node):
         self._last_error_log = 0.
         self._group = ReentrantCallbackGroup()
         simulate = bool(self.get_parameter('simulate').value)
+        self.gripper_model = bool(self.get_parameter('gripper_model').value)
+        if self.gripper_model and not simulate:
+            raise ValueError('带可动夹爪的模型仅用于仿真。 / The movable gripper model is simulation-only.')
         self.backend_mode = 'sim' if simulate else 'real'
         selection = str(self.get_parameter('arms').value)
         if selection not in ('left', 'right', 'dual'):
@@ -134,7 +138,7 @@ class DriverNode(Node):
         directory = self.get_parameter('description_dir').value
         directory = Path(directory or get_package_share_directory('t701_ht_description'))
         sides = ('left', 'right') if selection == 'dual' else (selection,)
-        self.model = ArmModel(directory, sides)
+        self.model = ArmModel(directory, sides, gripper_model=self.gripper_model)
         backend = SimBackend(self.model) if simulate else SDKBackend(self.model, directory)
         try:
             self.engine = Engine(self.model, backend, sample_period=1. / rate)
@@ -186,7 +190,7 @@ class DriverNode(Node):
 
     def _check_parameters(self, parameters):
         controlled = {'simulate', 'arms', 'enable_on_start', 'state_rate',
-                      'command_duration', 'description_dir'}
+                      'command_duration', 'description_dir', 'gripper_model'}
         return SetParametersResult(successful=not any(p.name in controlled for p in parameters),
                                    reason='restart the driver to change its configuration')
 
@@ -211,7 +215,8 @@ class DriverNode(Node):
                 motor.velocity = np.asarray(v, float).tolist()
                 motor.effort = np.asarray(effort, float).tolist()
                 self._motor_publisher.publish(motor)
-                names, position, velocity = self.model.joint_states(q, v)
+                grippers = self.engine.backend.gripper_positions() if self.gripper_model else None
+                names, position, velocity = self.model.joint_states(q, v, grippers=grippers)
                 state = JointState()
                 state.header.stamp = stamp
                 state.name = list(names)
@@ -242,6 +247,9 @@ class DriverNode(Node):
                 return
             info = dict(self.engine.status)
             info['backend'] = self.backend_mode
+            if self.backend_mode == 'sim':
+                for side, position in self.engine.backend.gripper_positions().items():
+                    info[f'{side}_gripper_rad'] = position
         state = DiagnosticStatus()
         state.name = 't701_ht_driver'
         state.hardware_id = 'T701-HT'
