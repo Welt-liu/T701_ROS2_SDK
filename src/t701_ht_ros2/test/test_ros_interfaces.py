@@ -68,7 +68,19 @@ def test_missing_velocities_are_valid_and_not_invented():
     assert all('velocities' not in point for point in points)
 
 
-def test_launch_entry_points_match_package_scripts(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('simulate', 'arms', 'override', 'expected'), [
+    ('true', 'dual', None, True),
+    ('true', 'dual', 'false', False),
+    ('true', 'right', None, False),
+    ('true', 'right', 'true', True),
+    ('false', 'dual', None, True),
+    ('false', 'right', None, True),
+    ('false', 'right', 'false', False),
+])
+def test_launch_selects_the_same_model_for_tf_and_driver(tmp_path, monkeypatch, simulate, arms, override, expected):
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument
+
     monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path / 'ros_logs'))
     package = Path(__file__).parents[1]
     text = (package / 'launch' / 'sdk.launch.py').read_text()
@@ -80,7 +92,21 @@ def test_launch_entry_points_match_package_scripts(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     description = module.generate_launch_description()
     declarations = {entry.name for entry in description.entities if hasattr(entry, 'name')}
-    assert {'simulate', 'arms', 'enable_on_start', 'state_rate', 'rviz', 'gripper_model'} <= declarations
+    assert {'simulate', 'arms', 'enable_on_start', 'state_rate', 'rviz', 'gripper_model', 'gravity_model'} <= declarations
+    context = LaunchContext()
+    context.launch_configurations.update(simulate=simulate, arms=arms)
+    if override is not None:
+        context.launch_configurations['gripper_model'] = override
+    for entry in description.entities:
+        if isinstance(entry, DeclareLaunchArgument):
+            entry.execute(context)
+    monkeypatch.setattr(module, 'get_package_share_directory', lambda name: str(package.parent / name))
+    monkeypatch.setattr(module, 'Node', lambda **parameters: parameters)
+    publisher, driver, _ = module._nodes(context)
+    urdf = publisher['parameters'][0]['robot_description']
+    assert ('name="T701-HT-gripper"' in urdf) is expected
+    assert driver['parameters'][0]['gripper_model'] is expected
+    assert driver['parameters'][0]['gravity_model'].evaluate(context) == 'auto'
 
 
 def test_demo_default_only_reads_state():
@@ -147,6 +173,20 @@ def test_simulation_entry_forwards_gripper_model_opt_in():
                          'rviz:=true', 'gripper_model:=true', 'arms:=right']
 
 
+def test_hardware_entry_forwards_gravity_model_opt_in():
+    process, domain, arguments = _entry_dispatch(['real', 'arms:=right', 'gravity_model:=gripper'])
+    assert process.returncode == 0, process.stderr
+    assert domain == '21'
+    assert arguments[-2:] == ['arms:=right', 'gravity_model:=gripper']
+
+
+def test_hardware_entry_allows_original_urdf_fallback():
+    process, domain, arguments = _entry_dispatch(['real', 'arms:=right', 'gripper_model:=false'])
+    assert process.returncode == 0, process.stderr
+    assert domain == '21'
+    assert arguments[-2:] == ['arms:=right', 'gripper_model:=false']
+
+
 @pytest.mark.parametrize('environment', [
     {'T701_HT_SIM_DOMAIN_ID': '21'},
     {'T701_HT_SIM_DOMAIN_ID': '021', 'T701_HT_REAL_DOMAIN_ID': '21'},
@@ -163,7 +203,7 @@ def test_mode_entry_rejects_overlapping_or_invalid_domains(environment):
 @pytest.mark.parametrize('arguments', [
     ['sim', 'simulate:=false'],
     ['real', 'simulate:=true'],
-    ['real', 'gripper_model:=true'],
+    ['sim', 'gravity_model:=gripper'],
     ['real', 'launch', 't701_ht_ros2', 'display.launch.py'],
     ['real', 'run', 't701_ht_ros2', 'driver'],
     ['real', 'demo', '--target', 'sim'],
@@ -270,11 +310,35 @@ def test_gripper_demo_does_not_publish_while_driver_is_braked(monkeypatch):
     host.destroy_publisher.assert_called_once_with(publisher)
 
 
+def test_home_demo_confirms_matching_task_instead_of_post_brake_position(monkeypatch):
+    from t701_ht_ros2 import demo_node as demo
+
+    logger = Mock()
+    host = SimpleNamespace(latest=None, diagnostics_time=0., last_diagnostics=None,
+                           call_trigger=Mock(return_value='Smooth return accepted. home_id=7'),
+                           get_logger=lambda: logger)
+    phases = iter([('6', 'complete', 'braked'), ('7', 'arm_settle', 'homing'), ('7', 'complete', 'braked')])
+
+    def spin(node, timeout_sec):
+        home_id, phase, mode = next(phases)
+        node.diagnostics_time = time.monotonic()
+        node.last_diagnostics = {'home_id': home_id, 'home_phase': phase, 'mode': mode}
+        node.latest = SimpleNamespace(position=[.041], velocity=[.08482])
+
+    monkeypatch.setattr(demo.rclpy, 'ok', lambda: True)
+    monkeypatch.setattr(demo.rclpy, 'spin_once', spin)
+    DemoNode.wait_home(host)
+    assert host.last_diagnostics == {'home_id': '7', 'home_phase': 'complete', 'mode': 'braked'}
+    logger.info.assert_called_once()
+    assert 'Home reached and damping brake command sent successfully' in logger.info.call_args.args[0]
+
+
 def test_diagnostics_identifies_the_actual_backend():
     from diagnostic_msgs.msg import DiagnosticArray
     host = SimpleNamespace(
-        _lock=threading.RLock(), _closing=False, backend_mode='real',
-        engine=SimpleNamespace(status={'mode': 'disabled', 'enabled': False}),
+        _lock=threading.RLock(), _closing=False, backend_mode='real', gravity_source='standard', gripper_model=False,
+        engine=SimpleNamespace(status={'mode': 'disabled', 'enabled': False},
+                               backend=SimpleNamespace(gravity_feedforward=lambda: None)),
         _diagnostics_publisher=Mock(),
         get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(
             to_msg=lambda: DiagnosticArray().header.stamp)))
@@ -282,6 +346,8 @@ def test_diagnostics_identifies_the_actual_backend():
     report = host._diagnostics_publisher.publish.call_args.args[0]
     values = {entry.key: entry.value for entry in report.status[0].values}
     assert values['backend'] == 'real'
+    assert values['gripper_model'] == 'False'
+    assert values['gravity_model'] == 'standard'
     assert values['mode'] == 'disabled'
 
 

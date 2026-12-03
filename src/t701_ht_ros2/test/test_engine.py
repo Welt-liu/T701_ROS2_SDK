@@ -42,7 +42,7 @@ class Backend:
 def advance(engine, token):
     start = engine._active["start"]
     duration = engine._active["plan"].duration
-    for now in np.arange(start, start + duration + .2, .02):
+    for now in np.arange(start, start + duration + 2., .02):
         engine.tick(now)
         if engine.result(token) is not None:
             break
@@ -119,6 +119,16 @@ def test_runtime_collision_holds_and_rejects_goal():
     assert not e.result(token)['success']
     assert e.status['mode'] == 'collision_hold'
     np.testing.assert_array_equal(b.commands[-1][0], np.zeros(2))
+
+
+def test_trajectory_timeout_reports_the_joint_that_did_not_settle():
+    b = Backend()
+    b.command = lambda q, v: None  # Feedback never follows the commanded motion.
+    e = Engine(Model(), b, enabled=True)
+    token = e.submit_target(Model.names, [.02, -.12], 2.)
+    e.tick(e._active['start'] + 12.1)
+    assert not e.result(token)['success'] and e.status['mode'] == 'fault'
+    assert 'left_joint2: target=-0.120 rad, actual=+0.000 rad, error=0.120 rad' in e.status['last_error']
 
 
 def test_zero_time_point_must_match_measured_position():

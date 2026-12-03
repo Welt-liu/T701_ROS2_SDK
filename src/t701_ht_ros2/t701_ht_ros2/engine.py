@@ -17,6 +17,9 @@ class MotionError(RuntimeError):
     pass
 
 
+HOME_POSITION_TOLERANCE_RAD = .04
+
+
 def vector(values, count, label):
     result = np.asarray(values, dtype=float)
     if result.shape != (count,) or not np.all(np.isfinite(result)):
@@ -122,6 +125,7 @@ class Engine:
         self._enabled = bool(enabled)
         self._active = None
         self._results = {}
+        self._home_status = {}
         self._next_id = 0
         self._mode = "idle" if enabled else "disabled"
         self._last_error = ""
@@ -147,7 +151,7 @@ class Engine:
             return dict(enabled=self._enabled, mode=self._mode,
                         active_id=self._active["id"] if self._active else None,
                         last_error=self._last_error,
-                        collision_blocked=self._collision_blocked)
+                        collision_blocked=self._collision_blocked, **self._home_status)
 
     def state(self):
         with self._lock:
@@ -160,9 +164,29 @@ class Engine:
             result = self._results.get(token)
             return dict(result) if result is not None else None
 
+    def _joint_error_detail(self, target, actual):
+        index = int(np.argmax(np.abs(target - actual)))
+        return (f"{self.model.names[index]}: target={target[index]:+.3f} rad, "
+                f"actual={actual[index]:+.3f} rad, error={abs(target[index] - actual[index]):.3f} rad")
+
+    def _record_home_feedback(self, q, v, phase):
+        self._home_status.update(
+            home_phase=phase,
+            home_max_error_rad=f"{max(abs(q)):.5f}",
+            home_max_speed_rad_s=f"{max(abs(v)):.5f}",
+            home_joint_feedback="; ".join(
+                f"{name}: target=0, actual={position:+.5f} rad, error={abs(position):.5f} rad, v={velocity:+.5f} rad/s"
+                for name, position, velocity in zip(self.model.names, q, v)),
+        )
+
     def _finish(self, success, error="", canceled=False):
         if self._active is not None:
             token = self._active["id"]
+            if token == self._home_status.get("home_id"):
+                phase = "complete" if success else ("canceled" if canceled else "failed")
+                if not success:
+                    self._home_status["home_end_phase"] = self._home_status["home_phase"]
+                self._home_status.update(home_phase=phase, home_error=error)
             self._results[token] = dict(success=success, error=error, canceled=canceled)
             if len(self._results) > 200:
                 del self._results[min(self._results)]
@@ -191,7 +215,7 @@ class Engine:
             result = result[1:]
         return result
 
-    def submit_trajectory(self, names, points):
+    def submit_trajectory(self, names, points, *, homing=False):
         with self._lock:
             if not self._enabled:
                 raise MotionError("控制未使能，请先调用 /t701_ht/set_enabled。 / Control is disabled. Call /t701_ht/set_enabled first.")
@@ -219,9 +243,15 @@ class Engine:
             actual = self.state()[0]
             if max(abs(actual - q)) > .02:
                 raise MotionError("规划期间机械臂已移动，请根据当前反馈重新提交。 / Arm moved while planning. Resubmit from current feedback.")
+            if homing:
+                for side in self.model.sides:
+                    self.backend.gripper(side, 0.)
             self._next_id += 1
             self._active = dict(id=self._next_id, plan=plan, start=time.monotonic())
-            self._mode = "trajectory"
+            self._mode = "homing" if homing else "trajectory"
+            if homing:
+                self._home_status = dict(home_id=self._next_id, home_plan_s=f"{plan.duration:.2f}")
+                self._record_home_feedback(actual, v, "arm_return")
             self._last_error = ""
             self._collision_blocked = False
             self._tracking_since = None
@@ -325,8 +355,12 @@ class Engine:
             self._mode = "idle"
         elif now - active["start"] > 20.:
             self._hold = actual.copy()
-            self._finish(False, "QP 逆解在 20 秒内未收敛。 / QP IK did not converge within 20 seconds.")
-            self._last_error = "未到达 QP 逆解目标。 / QP IK target was not reached."
+            detail = (f"未到达 QP 逆解目标 / QP IK target was not reached: "
+                      f"measured={1000 * measured_position_error:.1f} mm, {np.degrees(measured_rotation_error):.2f} deg; "
+                      f"solver={1000 * result.position_error:.1f} mm, {np.degrees(result.rotation_error):.2f} deg; "
+                      f"max joint error {self._joint_error_detail(command, actual)}")
+            self._finish(False, detail)
+            self._last_error = detail
             self._mode = "ik_hold"
 
     def _start_home(self):
@@ -335,11 +369,8 @@ class Engine:
         distance = abs(q)
         duration = max(3., float(np.max(1.875 * distance / np.minimum(self.model.velocity, .3))),
                        float(np.sqrt(np.max(6. * distance / self.model.acceleration))))
-        for side in self.model.sides:
-            self.backend.gripper(side, 0.)
-        token = self.submit_target(self.model.names, np.zeros(self.model.count), duration)
-        self._mode = "homing"
-        return token
+        return self.submit_trajectory(self.model.names, [dict(
+            time_from_start=duration, positions=np.zeros(self.model.count))], homing=True)
 
     def home(self):
         with self._lock:
@@ -453,24 +484,40 @@ class Engine:
                 active = self._active
                 if active.get("kind") == "gripper_home":
                     target = active["target"]
+                    self._record_home_feedback(q, v, "gripper_return")
                     hit = self.model.collision(q, target)
                     if hit is not None:
                         raise MotionError(f"回零保持时检测到碰撞 / Home hold collision: {hit['pair']}")
                     self.backend.command(target, np.zeros(self.model.count))
-                    if getattr(self.backend, "grippers_settled", lambda: True)():
-                        self._finish(True)
+                    arm_settled = max(abs(q)) <= HOME_POSITION_TOLERANCE_RAD and max(abs(v)) <= .08
+                    if getattr(self.backend, "grippers_settled", lambda: True)() and arm_settled:
+                        self._record_home_gripper_feedback()
+                        self._home_status["home_phase"] = "brake_send"
                         self.backend.brake()
                         self._enabled = False
-                        self._mode = "braked"
                         self._stopped = True
+                        self._hold = None
+                        self._mode = "braked"
+                        self._finish(True)
                     elif now > active["deadline"]:
-                        raise MotionError("夹爪回零后未在 6 秒内稳定。 / Gripper home did not settle within 6 seconds.")
+                        self._record_home_gripper_feedback()
+                        if not arm_settled:
+                            raise MotionError("夹爪回零期间机械臂未能保持零位 / Arm left zero during gripper homing: "
+                                              f"{self._joint_error_detail(target, q)}; max speed={max(abs(v)):.5f} rad/s")
+                        raise MotionError("夹爪回零后未在 6 秒内稳定 / Gripper home did not settle within 6 seconds: "
+                                          f"{self._home_status.get('home_gripper_feedback', 'no gripper feedback available')}")
+                    elif now >= active.get("next_feedback", 0.):
+                        self._record_home_gripper_feedback()
+                        active["next_feedback"] = now + .5
                     return
                 if active.get("kind") == "qp_ik":
                     self._tick_ik(active, q, now)
                     return
                 plan = active["plan"]
                 elapsed = now - active["start"]
+                homing = self._mode == "homing"
+                if homing:
+                    self._record_home_feedback(q, v, "arm_settle" if elapsed >= plan.duration else "arm_return")
                 desired, velocity, acceleration = plan.sample(elapsed)
                 hit = self.model.collision(q, desired)
                 future, _, _ = plan.sample(min(elapsed + .10, plan.duration))
@@ -495,8 +542,8 @@ class Engine:
                     self._tracking_since = None
                 self.backend.command(desired, velocity)
                 if elapsed >= plan.duration:
-                    if max(abs(q - plan.target)) <= .03 and max(abs(v)) <= .08:
-                        homing = self._mode == "homing"
+                    position_tolerance = HOME_POSITION_TOLERANCE_RAD if homing else .03
+                    if max(abs(q - plan.target)) <= position_tolerance and max(abs(v)) <= .08:
                         self._hold = plan.target.copy()
                         completed_token = active["id"]
                         if homing:
@@ -506,9 +553,22 @@ class Engine:
                             self._finish(True)
                             self._mode = "idle"
                     elif elapsed > plan.duration + 10.:
-                        raise MotionError("轨迹末端未在 10 秒内稳定。 / Trajectory did not settle within 10 seconds.")
+                        if homing:
+                            raise MotionError("机械臂回零后未在 10 秒内稳定 / Arm home did not settle within 10 seconds: "
+                                              f"{self._joint_error_detail(plan.target, q)}; max speed={max(abs(v)):.5f} rad/s; "
+                                              f"limits={position_tolerance:.3f} rad, 0.080 rad/s")
+                        raise MotionError(f"轨迹末端未在 10 秒内稳定 / Trajectory did not settle within 10 seconds: "
+                                          f"{self._joint_error_detail(plan.target, q)}; "
+                                          f"max measured speed={max(abs(v)):.3f} rad/s")
             except Exception as exc:
                 self._emergency(str(exc))
+
+    def _record_home_gripper_feedback(self):
+        feedback = getattr(self.backend, "gripper_feedback", None)
+        if feedback is not None:
+            self._home_status["home_gripper_feedback"] = "; ".join(
+                f"{side}: target=0, actual={position:+.5f} rad, error={abs(position):.5f} rad, v={velocity:+.5f} rad/s"
+                for side, (position, velocity) in feedback().items())
 
     def shutdown(self, return_home=True):
         """Orderly SIGINT/SIGTERM returns home; fault/explicit stop never auto-restarts.

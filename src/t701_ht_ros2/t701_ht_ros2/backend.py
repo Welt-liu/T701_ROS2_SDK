@@ -100,6 +100,9 @@ class SimBackend:
                 raise BackendError("仿真后端已关闭。 / Simulation backend is closed.")
             return dict(self._grippers)
 
+    def gripper_feedback(self):
+        return {side: (position, 0.) for side, position in self.gripper_positions().items()}
+
     def grippers_settled(self, tolerance=.05):
         with self._lock:
             if self.closed:
@@ -183,14 +186,16 @@ class SDKBackend:
     hardware mode. The engine starts disabled and must gate every motion command.
     """
 
-    def __init__(self, model, description_dir, *, native_factory=None):
+    def __init__(self, model, description_dir, *, native_factory=None, gravity_model=None):
         self.model, self.sides = model, _sides(model)
+        self.gravity_model = model if gravity_model is None else gravity_model
         self.count, self.description_dir = 7 * len(self.sides), Path(description_dir)
         self.robot, self.motors = None, {}
         self.closed, self.braked = False, True
         self._last_send = -float("inf")
         self._last_query = -float("inf")
         self._last_command = time.monotonic()
+        self._last_gravity = None
         self._lock = threading.RLock()
         config, self.gripper_limits = combined_motor_config(self.description_dir, self.sides)
         self._gripper_targets = {}
@@ -283,7 +288,7 @@ class SDKBackend:
                 raise BackendError("真机后端已关闭。 / Hardware backend is closed.")
             q, velocity = _validate(self.model, q, velocity)
             actual, _, _, _ = self._feedback()
-            gravity = _vector(self.model.gravity(actual), self.count, "Gravity feedforward")
+            gravity = _vector(self.gravity_model.gravity(actual), self.count, "Gravity feedforward")
             maximum = _vector(self.model.torque, self.count, "Maximum torque")
             gravity = np.clip(gravity, -maximum, maximum)
             now = time.monotonic()
@@ -302,8 +307,14 @@ class SDKBackend:
                                           float(KP[index]), float(KD[index]))
                 self.motors[side][7].pos_vel_tqe_kp_kd(grippers[side], 0., 0., GRIPPER_KP, GRIPPER_KD)
             self._flush()
+            self._last_gravity = tuple(gravity.tolist())
             self._gripper_commands = grippers
             self._last_command, self.braked = time.monotonic(), False
+
+    def gravity_feedforward(self):
+        """Return the last successfully sent arm feedforward torques, in motor order."""
+        with self._lock:
+            return self._last_gravity
 
     def gripper(self, side, value):
         with self._lock:
@@ -320,6 +331,11 @@ class SDKBackend:
                 raise BackendError("真机后端已关闭。 / Hardware backend is closed.")
             return dict(self._feedback()[3])
 
+    def gripper_feedback(self):
+        with self._lock:
+            return {side: (position, float(self.motors[side][7].get_current_motor_state().velocity))
+                    for side, position in self.gripper_positions().items()}
+
     def grippers_settled(self, tolerance=.05):
         with self._lock:
             if self.closed:
@@ -327,13 +343,12 @@ class SDKBackend:
             tolerance = float(tolerance)
             if not np.isfinite(tolerance) or tolerance < 0.:
                 raise ValueError("夹爪容差必须为有限非负数。 / Gripper tolerance must be finite and nonnegative.")
-            actual = self._feedback()[3]
-            return all(abs(actual[side] - self._gripper_targets[side]) <= tolerance
-                       and abs(float(self.motors[side][7].get_current_motor_state().velocity)) <= .15
-                       for side in self.sides)
+            return all(abs(position - self._gripper_targets[side]) <= tolerance and abs(velocity) <= .15
+                       for side, (position, velocity) in self.gripper_feedback().items())
 
     def brake(self):
         with self._lock:
+            self._last_gravity = None
             if self.robot is None:
                 return
             # Even if feedback is unavailable, every known selected motor gets a brake request. / 即使反馈不可用，也向已知的所有选中电机发送刹车请求。
