@@ -54,13 +54,13 @@ python3.10 -m venv --system-site-packages .venv
 Linux x86_64、Python 3.10：
 
 ```bash
-.venv/bin/python -m pip install hardware_wheels/hightorque_robot-1.2.0-cp310-cp310-linux_x86_64.whl
+.venv/bin/python -m pip install hardware_wheels/hightorque_robot-6.1.1-cp310-cp310-linux_x86_64.whl
 ```
 
 Linux ARM64、Python 3.10：
 
 ```bash
-.venv/bin/python -m pip install hardware_wheels/hightorque_robot-1.0.0-cp310-cp310-linux_aarch64.whl
+.venv/bin/python -m pip install hardware_wheels/hightorque_robot-6.1.1-cp310-cp310-linux_aarch64.whl
 ```
 
 按电脑架构选择一条命令。架构和原生库说明见 [hardware_wheels/README.md](hardware_wheels/README.md)。
@@ -69,7 +69,7 @@ Linux ARM64、Python 3.10：
 
 通信板图示标出了电源、CAN 与 USB 通信连接位置。
 
-左臂逻辑 **CAN1**，右臂逻辑 **CAN2**。驱动根据板子序列号和 USB 接口身份选择串口，自动处理 `/dev/ttyACM*` 枚举顺序变化。
+左臂逻辑 **CAN1**，右臂逻辑 **CAN2**。驱动按通信板序列号和 USB 接口标识选择串口（VID:PID 为 `CAF1:FFFF`），自动处理 `/dev/ttyACM*` 枚举顺序变化。
 
 相关配置：
 
@@ -105,7 +105,7 @@ sudo usermod -aG dialout "$USER"
 
 **保持终端 A 运行，后续操作在新开的终端 B 中执行。** 终端 B 也要位于 SDK 根目录。真机启动后只读取反馈，运动尚未使能。
 
-真机默认使用 `T701-HT-gripper.urdf`。自碰撞检查覆盖机身、手臂和腕部壳体，跳过四个可动夹指。RViz2 按夹爪电机反馈估算开度，显示值未经真机标定。需要旧模型时，在原启动命令后加 `gripper_model:=false`。
+真机默认使用 `T701-HT-gripper.urdf`。自碰撞检查覆盖机身、手臂和腕部壳体，跳过四个可动夹指。RViz2 按夹爪电机反馈估算开度，显示值未经真机标定。需要固定夹指模型时，在原启动命令后加 `gripper_model:=false`。
 
 只使用一条机械臂时，先关闭原驱动，再从下面两条命令中选择一条启动：
 
@@ -382,7 +382,7 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh real
 ./start.sh sim arms:=dual
 ```
 
-**保持终端 A 运行，后续操作在新开的终端 B 中执行。** 终端 B 也要位于 SDK 根目录。双臂仿真及其所有例程默认使用带可动夹指的模型。需要旧模型时，在启动命令后加 `gripper_model:=false`。
+**保持终端 A 运行，后续操作在新开的终端 B 中执行。** 终端 B 也要位于 SDK 根目录。双臂仿真及其所有例程默认使用带可动夹指的模型。需要固定夹指模型时，在启动命令后加 `gripper_model:=false`。
 
 只使用一条机械臂时，先关闭原驱动，再从下面两条命令中选择一条启动：
 
@@ -523,7 +523,7 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh real
 
 ### 3.11 可视化、无窗口与远程使用
 
-正常启动会一起打开 RViz2。Fixed Frame 设置为 `base_link`；勾选 **TF** 查看坐标系，**RobotModel → Collision Enabled** 查看碰撞网格。画面随模拟关节状态更新；夹指没有独立开合动画。
+正常启动会一起打开 RViz2。Fixed Frame 设置为 `base_link`；勾选 **TF** 查看坐标系，**RobotModel → Collision Enabled** 查看碰撞网格。画面随模拟关节状态更新。使用活动夹爪模型时可查看夹指开合。
 
 没有图形桌面时，在终端 A 只启动驱动：
 
@@ -689,7 +689,7 @@ T701_HT_SOFTWARE_RENDERING=1 ./start.sh sim
 |---|---|---|
 | `arms` | `dual` | `left` / `right` / `dual` |
 | `rviz` | `true` | 是否打开 RViz2 |
-| `gripper_model` | `auto` | `auto` 在真机和双臂仿真使用带夹爪模型。`false` 切回旧模型 |
+| `gripper_model` | `auto` | `auto` 在真机和双臂仿真使用带夹爪模型。`false` 使用固定夹指模型 |
 | `gravity_model` | `auto` | 真机重力前馈默认跟随控制模型。单臂 A/B 测试可显式选 `standard` 或 `gripper` |
 | `state_rate` | `50.0` | 控制与状态发布频率，5～100 Hz |
 | `enable_on_start` | `false` | 真机启动时是否立即使能；仿真自动使能 |
@@ -711,13 +711,13 @@ export T701_HT_REAL_DOMAIN_ID=31
 
 图中为当前模型的零位；X、Y、Z 为基座坐标轴。
 
-模型基于 **`Origami V2总装配体_updated.urdf`**，使用 SDK 控制模型的关节坐标约定。
+模型基于 V2 SDK 的 **`T701-HT.urdf`** 和 **`T701-HT-gripper.urdf`**，使用 SDK 控制模型的关节坐标约定。
 
 - 真实电机零位为各关节全零；J7 左侧范围 `[0, 3.14]`，右侧范围 `[-3.14, 0]` rad。
 - 当前零位包含 SDK 的末端夹爪 90° 姿态约定；抬臂参考姿态与真实零位分别使用。
 - VR 抬臂参考：左臂 `[0.3, 0, 0, -1.87, 0, 0, pi/2]`，右臂取整体反号。该参考姿态不改变硬件零点，驱动启动时不自动抬臂。
 - 电机命令使用 `left_joint1`～`left_joint7`、`right_joint1`～`right_joint7`，位置、速度、力矩分别为 rad、rad/s、N·m。
-- `/joint_states` 保留 `A_l_joint1_link` 等 URDF 关节名，并根据配置应用方向符号；供模型显示和 TF 使用。
+- `/joint_states` 保留 `l_joint1` 等 URDF 关节名，并根据配置应用方向符号；供模型显示和 TF 使用。
 
 QP 使用 Python SDK 的同一份 `qp_ik.py`，保留关节位置/速度/加速度约束、冗余姿态、奇异方向阻尼和速度平滑。ROS 侧调用上限为关节速度 0.5 rad/s、关节加速度 2 rad/s²、末端线速度 0.10 m/s、角速度 0.5 rad/s。以实际末端误差和关节速度判断到位。
 
@@ -725,7 +725,7 @@ QP 使用 Python SDK 的同一份 `qp_ik.py`，保留关节位置/速度/加速�
 
 ### 5.2 几何检查
 
-默认检查同臂自碰撞、机械臂与本体碰撞，以及双臂模式下的左右臂互撞。使用 URDF 中的本体和 14 个臂连杆 collision 网格；排除同一刚体和直接相邻连杆，双臂 91 对、单臂 21 对检测组合，默认保留 1 mm 间距。
+默认检查同臂自碰撞、机械臂与本体碰撞，以及双臂模式下的左右臂互撞。活动夹爪模型检查本体和 14 个臂连杆的碰撞网格，双臂 91 对、单臂 21 对。固定夹指模型还检查四个夹指，双臂 147 对、单臂 33 对。两种模型均排除同一刚体和直接相邻连杆，默认保留 1 mm 间距。
 
 轨迹在执行前检查曲线及采样路径，执行时检查当前状态至目标段及短时预测。几何采样的关节步长最多 0.025 rad。碰撞目标被拦截并保持当前位置，需重新给出可行目标；不自动规划绕障路线。
 
@@ -798,8 +798,8 @@ T701_ROS2_SDK/
 ├── VALIDATION.md                        软件验收记录
 └── src/
     ├── t701_ht_description/             模型与设备参数包
-    │   ├── urdf/T701-HT.urdf          整机模型
-    │   ├── meshes/                      15 个本体和臂连杆 STL
+    │   ├── urdf/                        固定夹指和活动夹爪模型
+    │   ├── meshes/                      19 个本体、臂连杆和夹指 STL
     │   ├── config/
     │   │   ├── T701-HT_left.yaml        左臂模型、方向与限位
     │   │   ├── T701-HT_right.yaml       右臂模型、方向与限位

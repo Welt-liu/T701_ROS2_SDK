@@ -39,30 +39,39 @@ def test_model_import_does_not_load_driver():
         sys.meta_path.remove(finder)
 
 
-def test_description_has_all_meshes_and_original_axis_names():
-    root = ET.parse(DESCRIPTION / "urdf/T701-HT.urdf").getroot()
-    assert root.get("name") == "T701-HT"
-    expected = {f"A_{side}_joint{index}_link" for side in ("l", "r") for index in range(1, 8)}
-    assert {joint.get("name") for joint in root.findall("joint")} == expected
-    assert len(root.findall("link")) == 15
-    for mesh in root.findall(".//mesh"):
-        filename = mesh.get("filename")
-        assert filename.startswith("package://t701_ht_description/meshes/")
-        assert (DESCRIPTION / "meshes" / Path(filename).name).is_file()
+@pytest.mark.parametrize("suffix, finger_kind", [("", "fixed"), ("-gripper", "prismatic")])
+def test_description_has_v2_meshes_and_axis_names(suffix, finger_kind):
+    root = ET.parse(DESCRIPTION / f"urdf/T701-HT{suffix}.urdf").getroot()
+    assert root.get("name") == f"T701-HT{suffix}"
+    joints = {j.get("name"): j.get("type") for j in root.findall("joint")}
+    expected = {f"{side}_joint{i}": "revolute" for side in "lr" for i in range(1, 8)}
+    expected.update({f"{side}_joint_gripper{finger}": finger_kind for side in "lr" for finger in "AB"})
+    assert joints == expected
+    links = {link.get("name") for link in root.findall("link")}
+    assert links == {"base_link"} | {f"{side}_link{i}" for side in "lr" for i in range(1, 8)} | {
+        f"{side}_gripper{finger}_link" for side in "lr" for finger in "AB"
+    }
     provenance = json.loads((DESCRIPTION / "source_provenance.json").read_text())
-    for name, digest in provenance["original_files"].items():
-        if name.startswith("Origami V2/meshes/"):
-            assert hashlib.sha256((DESCRIPTION / "meshes" / Path(name).name).read_bytes()).hexdigest() == digest
+    prefix = "package://t701_ht_description/meshes/"
+    meshes = {mesh.get("filename") for mesh in root.findall(".//mesh")}
+    assert len(meshes) == 19
+    for filename in meshes:
+        assert filename.startswith(prefix)
+        path = DESCRIPTION / filename.removeprefix("package://t701_ht_description/")
+        digest = provenance["original_files"][f"T701-HT_URDF/meshes/{path.name}"]
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
 
 
 def test_motor_coordinate_zero_vr_and_signed_ros_state(model):
     zero, vr = model.zeros(), model.vr_pose()
+    assert model.model.nq == 14
+    np.testing.assert_array_equal(model.signs, [1, -1, -1, 1, -1, -1, 1] * 2)
     assert zero.shape == vr.shape == (14,)
     np.testing.assert_allclose(zero, 0.)
     assert vr[6] == np.pi / 2. and vr[13] == -np.pi / 2.
     assert model.names[0] == "left_joint1" and model.names[-1] == "right_joint7"
     names, positions, velocities = model.joint_states(vr, np.ones(14))
-    assert names[0] == "A_l_joint1_link" and names[-1] == "A_r_joint7_link"
+    assert names == tuple(f"{side}_joint{i}" for side in "lr" for i in range(1, 8))
     np.testing.assert_allclose(positions, vr * model.signs)
     np.testing.assert_allclose(velocities, model.signs)
     np.testing.assert_allclose(model.motor_to_model(vr)[model.q_indices], positions)
@@ -87,7 +96,7 @@ def test_forward_and_gravity_have_motor_axes_and_finite_values(model):
 
 
 def test_three_collision_categories_and_only_rigid_neighbors_excluded(model):
-    assert len(model.guard.active_pair_indices) == 91
+    assert len(model.guard.active_pair_indices) == 147
     assert model.guard.margin == .001
     rng = np.random.default_rng(50)
     seen = set()
@@ -125,7 +134,7 @@ def test_single_selected_arm_has_no_invented_other_state():
         model = ArmModel(DESCRIPTION, sides=(side,))
         assert model.count == 7 and set(model.split(model.zeros())) == {side}
         assert model.names[0] == f"{side}_joint1"
-        assert len(model.guard.active_pair_indices) == 21
+        assert len(model.guard.active_pair_indices) == 33
         assert model.collision(model.zeros(), model.vr_pose()) is None
         assert set(model.forward(model.zeros())) == {side}
 
@@ -153,9 +162,9 @@ def test_model_config_paths_are_independent_and_self_contained(model):
 
 
 @pytest.mark.parametrize(('sides', 'active_fingers', 'pair_count'), [
-    (('left',), ('A_l_gripperA',), 21),
-    (('right',), ('A_r_gripperA',), 21),
-    (('left', 'right'), ('A_l_gripperA', 'A_r_gripperA'), 91),
+    (('left',), ('l_joint_gripperA',), 21),
+    (('right',), ('r_joint_gripperA',), 21),
+    (('left', 'right'), ('l_joint_gripperA', 'r_joint_gripperA'), 91),
 ])
 def test_gripper_simulation_opens_fingers_without_adding_collision_pairs(sides, active_fingers, pair_count):
     model = ArmModel(DESCRIPTION, sides, gripper_model=True)

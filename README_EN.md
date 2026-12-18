@@ -54,13 +54,13 @@ Complete this section once before using hardware.
 Linux x86_64, Python 3.10:
 
 ```bash
-.venv/bin/python -m pip install hardware_wheels/hightorque_robot-1.2.0-cp310-cp310-linux_x86_64.whl
+.venv/bin/python -m pip install hardware_wheels/hightorque_robot-6.1.1-cp310-cp310-linux_x86_64.whl
 ```
 
 Linux ARM64, Python 3.10:
 
 ```bash
-.venv/bin/python -m pip install hardware_wheels/hightorque_robot-1.0.0-cp310-cp310-linux_aarch64.whl
+.venv/bin/python -m pip install hardware_wheels/hightorque_robot-6.1.1-cp310-cp310-linux_aarch64.whl
 ```
 
 Choose the command for the computer's architecture. See [hardware_wheels/README.md](hardware_wheels/README.md) for native-library details.
@@ -69,7 +69,7 @@ Choose the command for the computer's architecture. See [hardware_wheels/README.
 
 The board image identifies power, CAN, and USB communication connections.
 
-The logical wiring is **CAN1 for the left arm** and **CAN2 for the right arm**. The driver selects serial devices by board serial number and USB interface identity, handling changes in `/dev/ttyACM*` enumeration order.
+The logical wiring is **CAN1 for the left arm** and **CAN2 for the right arm**. The driver selects serial devices by board serial number and USB interface identity (VID:PID `CAF1:FFFF`), handling changes in `/dev/ttyACM*` enumeration order.
 
 Configuration files:
 
@@ -105,7 +105,7 @@ Open terminal A in the SDK root and start both arms with RViz2:
 
 **Keep terminal A running. Open terminal B for all operations below.** Terminal B must also be in the SDK root. Hardware startup reads feedback with motion disabled.
 
-Hardware uses `T701-HT-gripper.urdf` by default. Self-collision checks cover the body, arms, and wrist housings and exclude all four movable fingers. RViz2 estimates finger travel from motor feedback with an uncalibrated mapping. Add `gripper_model:=false` to a launch command to select the original model.
+Hardware uses `T701-HT-gripper.urdf` by default. Self-collision checks cover the body, arms, and wrist housings and exclude all four movable fingers. RViz2 estimates finger travel from motor feedback with an uncalibrated mapping. Add `gripper_model:=false` to a launch command to select the fixed-finger model.
 
 For a single arm, close the existing driver first, then choose one of these launch commands:
 
@@ -382,7 +382,7 @@ Open terminal A in the SDK root and start both arms with RViz2:
 ./start.sh sim arms:=dual
 ```
 
-**Keep terminal A running. Open terminal B for all operations below.** Both terminals must be in the SDK root. Dual-arm simulation and its demos use the movable-gripper model by default. Add `gripper_model:=false` at launch to select the original model.
+**Keep terminal A running. Open terminal B for all operations below.** Both terminals must be in the SDK root. Dual-arm simulation and its demos use the movable-gripper model by default. Add `gripper_model:=false` at launch to select the fixed-finger model.
 
 For a single arm, close the existing driver first, then choose one of these launch commands:
 
@@ -523,7 +523,7 @@ Direct topic commands and trajectory action goals hold the endpoint on completio
 
 ### 3.11 Visualization, headless operation, and remote use
 
-The normal launch opens RViz2. Set Fixed Frame to `base_link`; enable **TF** for coordinate frames and **RobotModel → Collision Enabled** for collision meshes. The display follows simulated joint state. Gripper fingers have no separate opening animation.
+The normal launch opens RViz2. Set Fixed Frame to `base_link`; enable **TF** for coordinate frames and **RobotModel → Collision Enabled** for collision meshes. The display follows simulated joint state. The movable-gripper model displays finger motion.
 
 Without a graphical desktop, start only the driver in terminal A:
 
@@ -689,7 +689,7 @@ Single-arm mode creates tool and gripper interfaces only for the selected side.
 |---|---|---|
 | `arms` | `dual` | `left` / `right` / `dual` |
 | `rviz` | `true` | Open RViz2 |
-| `gripper_model` | `auto` | `auto` uses the movable-gripper model on hardware and in dual-arm simulation. Use `false` for the original model |
+| `gripper_model` | `auto` | `auto` uses the movable-gripper model on hardware and in dual-arm simulation. Use `false` for the fixed-finger model |
 | `gravity_model` | `auto` | Hardware gravity feedforward follows the control model by default. Select `standard` or `gripper` for single-arm A/B tests |
 | `state_rate` | `50.0` | Control/state rate, 5–100 Hz |
 | `enable_on_start` | `false` | Enable hardware at startup; simulation enables automatically |
@@ -711,13 +711,13 @@ export T701_HT_REAL_DOMAIN_ID=31
 
 The image shows the model at zero. X, Y, and Z are the base coordinate axes.
 
-The model is based on **`Origami V2总装配体_updated.urdf`**, using the SDK control model's joint-coordinate conventions.
+The model is based on the V2 SDK files **`T701-HT.urdf`** and **`T701-HT-gripper.urdf`**, using the SDK control model's joint-coordinate conventions.
 
 - Physical motor zero is the all-zero joint vector. J7 limits are `[0, 3.14]` on the left and `[-3.14, 0]` rad on the right.
 - The current zero includes SDK's 90° tool/gripper posture convention. The raised reference posture and physical zero are separate postures.
 - Raised VR reference: left `[0.3, 0, 0, -1.87, 0, 0, pi/2]`; right uses the full negative. This reference does not change hardware zero or automatically move the arms on driver startup.
 - Motor names are `left_joint1` through `left_joint7` and `right_joint1` through `right_joint7`. Position, velocity, and torque units are rad, rad/s, and N·m.
-- `/joint_states` retains URDF names such as `A_l_joint1_link`, with configured direction signs applied for visualization and TF.
+- `/joint_states` retains URDF names such as `l_joint1`, with configured direction signs applied for visualization and TF.
 
 QP uses the same `qp_ik.py` as Python SDK, retaining joint position/velocity/acceleration constraints, redundant-posture control, singular-direction damping, and velocity smoothing. ROS call limits are 0.5 rad/s joint speed, 2 rad/s² joint acceleration, 0.10 m/s tool translation, and 0.5 rad/s angular speed. Arrival is checked using measured tool error and joint velocity.
 
@@ -725,7 +725,7 @@ This workspace provides native ROS 2 nodes, topics, services, and an action; its
 
 ### 5.2 Geometry checks
 
-Checks cover same-arm collision, arm-to-body collision, and inter-arm collision in dual-arm mode. The model uses the body and 14 arm-link collision meshes from the URDF, excluding geometry on the same rigid assembly and directly adjacent links. There are 91 dual-arm or 21 single-arm pairs, with a default 1 mm clearance margin.
+Checks cover same-arm collision, arm-to-body collision, and inter-arm collision in dual-arm mode. The movable-gripper model checks the body and 14 arm links (91 dual-arm or 21 single-arm pairs). The fixed-finger model also checks all four fingers (147 dual-arm or 33 single-arm pairs). Both models exclude geometry on the same rigid assembly and directly adjacent links, with a default clearance of 1 mm.
 
 Trajectories undergo curve and sampled-path checks before execution. Runtime checks cover the current-to-target segment and short predictions. Maximum joint sampling step is 0.025 rad. Collision-blocked targets are rejected and the current position is held; send another feasible target. The driver does not plan an alternate route.
 
@@ -798,8 +798,8 @@ T701_ROS2_SDK/
 ├── VALIDATION.md                        Software acceptance record
 └── src/
     ├── t701_ht_description/             Model and device configuration package
-    │   ├── urdf/T701-HT.urdf          Complete robot model
-    │   ├── meshes/                      15 body and arm-link STL files
+    │   ├── urdf/                        Fixed-finger and movable-gripper models
+    │   ├── meshes/                      19 body, arm-link and finger STL files
     │   ├── config/
     │   │   ├── T701-HT_left.yaml        Left model, directions, and limits
     │   │   ├── T701-HT_right.yaml       Right model, directions, and limits

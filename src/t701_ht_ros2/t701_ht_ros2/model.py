@@ -11,7 +11,7 @@ import yaml
 
 
 GRIPPER_URDF = "T701-HT-gripper.urdf"
-GRIPPER_DRIVE_JOINTS = {"left": "A_l_gripperA", "right": "A_r_gripperA"}
+GRIPPER_DRIVE_JOINTS = {"left": "l_joint_gripperA", "right": "r_joint_gripperA"}
 GRIPPER_FINGER_LINKS = {f"{side}_gripper{finger}_link" for side in ("l", "r") for finger in ("A", "B")}
 
 
