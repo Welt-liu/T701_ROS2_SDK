@@ -7,7 +7,6 @@ these backends additionally validate motor feedback and every queued frame.
 """
 from __future__ import annotations
 
-import copy
 import importlib
 from pathlib import Path
 import threading
@@ -130,53 +129,34 @@ def combined_motor_config(description_dir, sides):
     sides = tuple(sides)
     if not sides or len(set(sides)) != len(sides) or not set(sides) <= {"left", "right"}:
         raise BackendError("机械臂选择无效。 / Invalid selected arms.")
-    result, gripper_limits, used_can = None, {}, set()
+    ports, gripper_limits, used_can = {}, {}, set()
     for side in sides:
         config_path = description_dir / "config" / f"T701-HT_{side}.yaml"
         config = read_yaml(config_path)
         parameters = config["robot"]
         motor_path = (config_path.parent / parameters["param_file"]).resolve(strict=True)
-        motor_config = read_yaml(motor_path)
-        native = motor_config["robot"]
-        if int(native["CANboard_num"]) != 1:
-            raise BackendError("当前 T701-HT ROS 2 后端支持一块 CAN 通信板。 / The current T701-HT ROS 2 backend supports one CAN board.")
-        board = native["CANboard"]["No_1_CANboard"]
-        if int(board["CANport_num"]) != 1 or len(board["CANport"]) != 1:
+        native = read_yaml(motor_path)["robot"]
+        if native["canport_num"] != 1 or len(native["canport"]) != 1:
             raise BackendError(f"{side}: 原始配置必须指定一个 CAN 通道。 / Source configuration must select one CAN channel.")
-        port = copy.deepcopy(next(iter(board["CANport"].values())))
-        can = port["can_port"]
+        port = next(iter(native["canport"].values()))
+        can = port["canport_id"]
         if type(can) is not int or not 1 <= can <= 7 or can in used_can:
             raise BackendError("双臂必须使用 CAN1 到 CAN7 中不同的通道。 / Arm CAN channels must be distinct CAN1..7.")
         used_can.add(can)
         motors = list(port["motor"].values())
-        if int(port["motor_num"]) != 8 or sorted(int(m["id"]) for m in motors) != list(range(1, 9)):
+        if (port["motor_num"] != 8 or any(type(m["id"]) is not int for m in motors)
+                or sorted(m["id"] for m in motors) != list(range(1, 9))):
             raise BackendError(f"{side}: 需要七个关节和一个夹爪，ID 为 1 到 8。 / Requires seven joints plus a gripper, IDs 1..8.")
         for motor in motors:
             motor["name"] = f"ros_{side}_{int(motor['id'])}"
-        if result is None:
-            result = copy.deepcopy(motor_config)
-            result["robot"]["CANboard"] = {
-                "No_1_CANboard": {"CANport_num": len(sides), "CANport": {}}
-            }
-        else:
-            for key in ("Serial_Type", "Seial_baudrate", "board_special_flag"):
-                if result["robot"].get(key) != native.get(key):
-                    raise BackendError(f"双臂的通信配置不一致 / Arm communication configurations disagree: {key}")
-        target_ports = result["robot"]["CANboard"]["No_1_CANboard"]["CANport"]
-        target_ports[f"CANport_{len(target_ports) + 1}"] = port
+        ports[f"canport_{len(ports) + 1}"] = port
         grip = parameters["gripper_limits"]
         lower, upper = float(grip["lower"]), float(grip["upper"])
         if not np.all(np.isfinite([lower, upper])) or not lower <= 0. <= upper or lower >= upper:
             raise BackendError(f"夹爪限位无效 / Invalid gripper limits: {side}")
         gripper_limits[side] = (lower, upper)
-    root = result["robot"]
-    root["name"] = root["robot_name"] = "t701_ht_ros2"
-    root["CANboard_num"] = 1
-    root["motor_cmd_rate_limit_hz"] = 200
-    # The native false branch resets motors at destruction; true uses damping brake. / 原生 SDK 销毁对象时，false 重置电机，true 执行阻尼刹车。
-    root["exit_motor_brake_flag"] = True
-    root.pop("param_file", None)
-    return result, gripper_limits
+    return {"robot": {"robot_name": "t701_ht_ros2", "canport_num": len(ports),
+                      "canport": ports}}, gripper_limits
 
 
 class SDKBackend:
@@ -194,6 +174,7 @@ class SDKBackend:
         self.closed, self.braked = False, True
         self._last_send = -float("inf")
         self._last_query = -float("inf")
+        self._samples = {}
         self._last_command = time.monotonic()
         self._last_gravity = None
         self._lock = threading.RLock()
@@ -202,7 +183,10 @@ class SDKBackend:
         self._gripper_commands = {}
         if native_factory is None:
             try:
-                native_factory = importlib.import_module("hightorque_robot").Robot
+                sdk = importlib.import_module("hightorque_robot")
+                if getattr(sdk, "__version__", None) != "6.1.1":
+                    raise BackendError("真机需要 hightorque_robot 6.1.1。 / Hardware requires hightorque_robot 6.1.1.")
+                native_factory = sdk.Robot
             except ImportError as error:
                 raise BackendError(
                     "真机模式需要随附的 Python 3.10 hightorque_robot wheel，仿真无需安装。 / Hardware mode requires the bundled hightorque_robot wheel for Python 3.10; "
@@ -212,11 +196,16 @@ class SDKBackend:
             with prepared_config(config, self.description_dir / "config" / "serial_binding.yaml") as (path, rows):
                 self.serial_mapping = rows
                 self.robot = native_factory(str(path))
-            motors = list(self.robot.get_motors())
-            by_name = {motor.get_motor_name(): motor for motor in motors}
-            expected = {f"ros_{side}_{i}" for side in self.sides for i in range(1, 9)}
-            if len(motors) != len(expected) or len(by_name) != len(expected) or set(by_name) != expected:
-                raise BackendError("SDK 电机数量或名称与所选 CAN 通道不一致。 / SDK motor count or names do not match the selected CAN channels.")
+            motors = list(self.robot.motors)
+            expected = {f"ros_{side}_{i}": i for side in self.sides for i in range(1, 9)}
+            by_name = {}
+            for motor in motors:
+                state = motor.get_motor_state()
+                if state is not None and expected.get(state.name) == motor.get_id():
+                    by_name[state.name] = motor
+                    self._samples[state.name] = (state.num, -float("inf"))
+            if len(motors) != len(expected) or len(by_name) != len(expected):
+                raise BackendError("SDK 电机数量、名称或 ID 不匹配。 / SDK motor count, names or IDs do not match.")
             self.motors = {side: [by_name[f"ros_{side}_{i}"] for i in range(1, 9)]
                            for side in self.sides}
             for _ in range(5):
@@ -234,33 +223,40 @@ class SDKBackend:
             self.closed = True
             raise
 
-    def _flush(self):
+    def _flush(self, *, query=False):
         delay = self._last_send + MIN_SEND_INTERVAL - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        self.robot.motor_send_cmd()
+        # 6.1.1 sends a state request immediately. Only queued controls need send().
+        if query:
+            self.robot.request_motor_state()
+        else:
+            self.robot.send()
         self._last_send = time.monotonic()
 
     def _query(self):
-        # send_state_cmd queues each request; one send avoids per-motor bursts. / send_state_cmd 将请求排队，合并发送可避免逐电机突发发送。
-        for group in self.motors.values():
-            for motor in group:
-                motor.send_state_cmd()
-        self._flush()
+        self._flush(query=True)
         self._last_query = time.monotonic()
 
     def _feedback(self):
         q, v, torque, grippers = [], [], [], {}
-        now = time.time()
+        now = time.monotonic()
         for side in self.sides:
             for index, motor in enumerate(self.motors[side]):
-                state, version = motor.get_current_motor_state(), motor.get_version()
-                values = np.array([state.position, state.velocity, state.torque, state.time], dtype=float)
-                age = now - values[3]
+                state = motor.get_motor_state()
+                name = f"ros_{side}_{index + 1}"
+                if state is None or state.name != name:
+                    raise BackendError(f"{name}: 电机反馈缺失或不匹配。 / Missing or mismatched motor state.")
+                # 6.1.1 exposes a receive counter, not a wall-clock timestamp.
+                previous, changed = self._samples[name]
+                if state.num != previous:
+                    changed = now
+                    self._samples[name] = (state.num, changed)
+                age = now - changed
+                values = np.array([state.position, state.velocity, state.torque], dtype=float)
                 if (not np.all(np.isfinite(values)) or int(state.fault) != 0
-                        or not -.05 <= age <= FEEDBACK_MAX_AGE
-                        or np.max(abs(values[:3])) >= 900.
-                        or (int(version.major), int(version.minor), int(version.patch)) == (0, 0, 0)):
+                        or age > FEEDBACK_MAX_AGE or np.max(abs(values)) >= 900.
+                        or state.fw_version.data32 == 0):
                     raise BackendError(f"{side} ID{index + 1} | 反馈过期或无效 / Stale or invalid feedback: 龄期 / age={age:.3f}s 故障码 / fault={state.fault}")
                 if index < 7:
                     q.append(float(values[0]));v.append(float(values[1]));torque.append(float(values[2]))
@@ -333,7 +329,7 @@ class SDKBackend:
 
     def gripper_feedback(self):
         with self._lock:
-            return {side: (position, float(self.motors[side][7].get_current_motor_state().velocity))
+            return {side: (position, float(self.motors[side][7].get_motor_state().velocity))
                     for side, position in self.gripper_positions().items()}
 
     def grippers_settled(self, tolerance=.05):
@@ -354,8 +350,11 @@ class SDKBackend:
             # Even if feedback is unavailable, every known selected motor gets a brake request. / 即使反馈不可用，也向已知的所有选中电机发送刹车请求。
             selected = [motor for group in self.motors.values() for motor in group]
             if not selected:
-                selected = [motor for motor in self.robot.get_motors()
-                            if motor.get_motor_name().startswith(tuple(f"ros_{side}_" for side in self.sides))]
+                expected = {f"ros_{side}_{i}" for side in self.sides for i in range(1, 9)}
+                for motor in self.robot.motors:
+                    state = motor.get_motor_state()
+                    if state is not None and state.name in expected:
+                        selected.append(motor)
             errors = []
             for _ in range(3):
                 queued = False

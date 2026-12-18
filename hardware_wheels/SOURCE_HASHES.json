@@ -1,5 +1,5 @@
 {
-  "hightorque_robot-1.2.0-cp310-cp310-linux_x86_64.whl": "aa7dd5053c24f72d4a02b301d254bfeddd8c903a9039a790a99d8d09f14aca5f",
-  "hightorque_robot-1.0.0-cp310-cp310-linux_aarch64.whl": "2d8b2ec47dbd6b355258cd794248d0f10f6915356ede2b7b83b974d306ffd616",
-  "serial_adapter_source_sha256": "cc4070b4096fcf477750bc51b42fb376dcc1e3ad953019308173b726406aba5b"
+  "hightorque_robot-6.1.1-cp310-cp310-linux_aarch64.whl": "ddff4a2f8a32c78d16fa72c65aaff6e0d438d02d1d1e870d37e712e8fb52dd5f",
+  "hightorque_robot-6.1.1-cp310-cp310-linux_x86_64.whl": "8aa836baaa5bdf82408db6bdbbe66de02181066d03b4b1196421a17f0199cc0c",
+  "serial_adapter_source_sha256": "e858416f94c558a26757e2ddc5c60be3106edc88e12f53fdff216531550a0507"
 }
